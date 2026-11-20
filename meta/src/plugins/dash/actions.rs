@@ -121,10 +121,15 @@ pub fn tidy(text: &str) -> Vec<String> {
 
 /// An issue's byline and body, asked of GitHub through `gh`.
 pub fn issue_text(root: &Path, project: &str, number: u64) -> Result<Vec<String>, String> {
-    let slug = git(&root.join(project), &["remote", "get-url", "origin"])
-        .as_deref()
-        .and_then(github_slug)
-        .ok_or_else(|| format!("{project} is not on GitHub"))?;
+    // No such folder: an issue of the workspace's own repository.
+    let dir = Some(root.join(project)).filter(|dir| dir.exists());
+    let slug = git(
+        dir.as_deref().unwrap_or(root),
+        &["remote", "get-url", "origin"],
+    )
+    .as_deref()
+    .and_then(github_slug)
+    .ok_or_else(|| format!("{project} is not on GitHub"))?;
     let mut view = Command::new("gh");
     view.args(["issue", "view", &number.to_string(), "-R", &slug])
         .args(["--json", "body,author,createdAt,comments", "-q"])

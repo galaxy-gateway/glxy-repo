@@ -614,6 +614,15 @@ impl<'a> Out<'a> {
                 ));
                 self.attach(session)
             })
+        } else if !self
+            .snapshot
+            .projects
+            .iter()
+            .any(|p| p.name == issue.project)
+        {
+            // The workspace's own repository is not a project: it has no worktrees to add to.
+            detail.push("an issue of the workspace itself: work on it from its root".to_string());
+            None
         } else {
             detail.push(
                 "enter starts work on it: a worktree, and a Claude session there".to_string(),
@@ -2270,6 +2279,26 @@ pub(super) mod tests {
             ),
             ("now".into(), "3d".into(), "3w".into(), "5mo".into())
         );
+    }
+
+    #[test]
+    fn an_issue_of_the_workspace_itself_is_listed_but_not_started() {
+        let (mut snap, mut ui) = (snapshot(), Ui::default());
+        snap.issues.push(issue("ws", 12, None, "Org handbook"));
+        ui.toggled
+            .extend(["issues:ws".to_string(), "issues:claw".to_string()]);
+        let found = rows(View::Issues, &snap, &ui, None);
+        let own = found
+            .iter()
+            .find(|row| row.text().contains("Org handbook"))
+            .expect("the workspace's own issue is listed");
+        assert_eq!(own.issue, Some(("ws".to_string(), 12)));
+        assert!(own.act.is_none(), "no worktree for {own:?}");
+        let claw = found
+            .iter()
+            .find(|row| row.text().contains("Tidy the logs"))
+            .unwrap();
+        assert!(matches!(claw.act, Some(Act::Start(_))));
     }
 
     #[test]

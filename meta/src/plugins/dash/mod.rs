@@ -228,6 +228,23 @@ fn tier_in_config(config: &RuntimeConfig, key: &str) -> Option<Tier> {
     }
 }
 
+/// The workspace's own repository, unless a project already has its name or
+/// is that repository.
+fn own_repo(
+    root: &std::path::Path,
+    slug: Option<&str>,
+    repos: &[github::Repo],
+) -> Option<github::Repo> {
+    let (slug, name) = (slug?, root.file_name()?.to_str()?);
+    let taken = repos
+        .iter()
+        .any(|repo| repo.project == name || repo.slug.eq_ignore_ascii_case(slug));
+    (!taken && !root.join(name).exists()).then(|| github::Repo {
+        project: name.to_string(),
+        slug: slug.to_string(),
+    })
+}
+
 /// Read the whole workspace `config` belongs to, whatever directory the
 /// command ran from. Disabled projects, and those ruled out by `--label` or
 /// `--exclude-label`, are left out.
@@ -285,7 +302,7 @@ pub fn gather(config: &RuntimeConfig, options: Options) -> Result<Snapshot> {
         }
     });
 
-    let repos: Vec<github::Repo> = projects
+    let mut repos: Vec<github::Repo> = projects
         .iter()
         .filter(|project| project.state != ProjectState::Missing)
         .filter_map(|project| {
@@ -300,11 +317,18 @@ pub fn gather(config: &RuntimeConfig, options: Options) -> Result<Snapshot> {
         .map(|repo| (repo.slug.to_lowercase(), repo.project.clone()))
         .collect();
 
-    // GitHub, the session list and the transcripts do not depend on each other:
-    // read together.
     let own_slug = scan::git(&root, &["remote", "get-url", "origin"])
         .as_deref()
         .and_then(scan::github_slug);
+    // The workspace's own repository has issues and pull requests too. It is
+    // asked about under its folder's name, after `slugs` so that sessions and
+    // cost at the root stay the root's.
+    if let Some(own) = own_repo(&root, own_slug.as_deref(), &repos) {
+        repos.push(own);
+    }
+
+    // GitHub, the session list and the transcripts do not depend on each other:
+    // read together.
     let (prs, issues, sessions, cost, drift) = std::thread::scope(|scope| {
         let prs = scope.spawn(|| options.github.then(|| github::read_prs(&repos)));
         let issues = scope.spawn(|| options.github.then(|| github::read_issues(&repos)));
@@ -449,6 +473,24 @@ pub fn gather(config: &RuntimeConfig, options: Options) -> Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_workspace_itself_is_asked_about_unless_a_project_stands_for_it() {
+        let root = std::path::Path::new("/nowhere/ws");
+        let repo = |project: &str, slug: &str| github::Repo {
+            project: project.into(),
+            slug: slug.into(),
+        };
+        let others = [repo("claw", "org/claw")];
+        assert_eq!(
+            own_repo(root, Some("org/ws"), &others),
+            Some(repo("ws", "org/ws"))
+        );
+        assert_eq!(own_repo(root, None, &others), None);
+        // A project that is this repository, or has its name.
+        assert_eq!(own_repo(root, Some("Org/Claw"), &others), None);
+        assert_eq!(own_repo(root, Some("org/ws"), &[repo("ws", "org/x")]), None);
+    }
 
     fn item(dirty: u64, unpushed: u64, pr: Option<PullRequest>) -> Item {
         Item {
