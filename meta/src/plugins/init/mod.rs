@@ -97,6 +97,7 @@ fn create_default_config() -> MetaConfig {
         allow_version_mismatch: None,
         plugin_allow_any_path: None,
         skill: None,
+        git: None,
         mcp: None,
         help_descriptions: None,
         extra: HashMap::new(),

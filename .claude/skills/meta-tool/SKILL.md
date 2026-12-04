@@ -72,9 +72,17 @@ Clone a meta repository and all child repositories.
 
 ```bash
 meta git clone https://github.com/user/meta-workspace.git
+meta git clone --https git@github.com:user/meta-workspace.git
 ```
 
 Aliases: `c`
+
+Options: `--depth <N>`, `--https` (turn SSH URLs into HTTPS), `--ssh` (never
+fall back to HTTPS). Without either flag, `METAREPO_GIT_PROTOCOL` or
+`git.protocol` in `.metarepo` decides; the default retries over HTTPS when SSH
+to a known forge fails. Clones honor `insteadOf` rewrites, credential helpers,
+ssh-agent and `~/.ssh/config`. `meta git update` and `meta git sync` take the
+same `--https` / `--ssh` flags.
 
 #### `meta git status`
 

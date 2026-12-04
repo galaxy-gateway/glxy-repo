@@ -1,7 +1,8 @@
 use super::{clone_missing_repos, clone_repository, get_branch_info, get_git_status};
 use crate::plugins::exec::{run_projects, ProjectInfo, ProjectIterator};
 use crate::plugins::shared::{
-    detect_default_branch, parse_depth_arg, print_summary, Outcome, SummaryRow,
+    detect_default_branch, parse_depth_arg, print_summary, set_protocol_override, GitProtocol,
+    Outcome, SummaryRow,
 };
 use crate::plugins::worktree::list_worktrees;
 use anyhow::Result;
@@ -60,11 +61,19 @@ impl GitPlugin {
                          Use --depth to perform a shallow clone; the depth is recorded so\n\
                          later re-clones (meta git update) stay shallow.\n\
                          \n\
+                         Remotes are reached the way the git CLI reaches them: insteadOf\n\
+                         rewrites, credential helpers, ssh-agent and ~/.ssh/config all\n\
+                         apply. If SSH to github.com, gitlab.com, bitbucket.org, codeberg.org\n\
+                         or git.sr.ht fails, the clone is retried over HTTPS. Use --https to\n\
+                         go straight to HTTPS or --ssh to never fall back (also settable\n\
+                         with METAREPO_GIT_PROTOCOL or git.protocol in .metarepo).\n\
+                         \n\
                          Examples:\n\
                          \n\
                            meta git clone git@github.com:org/workspace.git\n\
                            meta git c https://github.com/org/workspace.git\n\
-                           meta git clone --depth 1 https://github.com/org/workspace.git",
+                           meta git clone --depth 1 https://github.com/org/workspace.git\n\
+                           meta git clone --https git@github.com:org/workspace.git",
                     )
                     .aliases(vec!["c".to_string()])
                     .with_help_formatting()
@@ -79,7 +88,9 @@ impl GitPlugin {
                             .long("depth")
                             .help("Create a shallow clone with the given history depth")
                             .takes_value(true),
-                    ),
+                    )
+                    .arg(https_arg())
+                    .arg(ssh_arg()),
             )
             .command(
                 command("status")
@@ -116,11 +127,14 @@ impl GitPlugin {
                          \n\
                          Examples:\n\
                          \n\
-                           meta git update   clone all missing projects\n\
-                           meta git u        same, using an alias",
+                           meta git update           clone all missing projects\n\
+                           meta git u                same, using an alias\n\
+                           meta git update --https   clone over HTTPS (SSH blocked)",
                     )
                     .aliases(vec!["up".to_string(), "u".to_string()])
-                    .with_help_formatting(),
+                    .with_help_formatting()
+                    .arg(https_arg())
+                    .arg(ssh_arg()),
             )
             .command(pull_args(
                 command("pull")
@@ -171,7 +185,9 @@ impl GitPlugin {
                            meta git sync --skip-main      leave the main repo alone\n\
                            meta git sync --exclude vendor  skip matching projects when pulling",
                     )
-                    .with_help_formatting(),
+                    .with_help_formatting()
+                    .arg(https_arg())
+                    .arg(ssh_arg()),
             ))
             .command(
                 command("push")
@@ -383,6 +399,33 @@ impl GitPlugin {
     }
 }
 
+/// `--https`: clone over HTTPS, turning SSH URLs into HTTPS ones.
+fn https_arg() -> metarepo_core::ArgBuilder {
+    arg("https")
+        .long("https")
+        .help("Clone over HTTPS, turning SSH URLs into HTTPS ones")
+}
+
+/// `--ssh`: clone over SSH as written, never falling back to HTTPS.
+fn ssh_arg() -> metarepo_core::ArgBuilder {
+    arg("ssh")
+        .long("ssh")
+        .help("Clone over SSH as written, without falling back to HTTPS")
+}
+
+/// Record `--https` / `--ssh` for every clone this command makes.
+fn apply_protocol_flags(matches: &ArgMatches) -> Result<()> {
+    let flag = |name: &str| matches!(matches.try_get_one::<bool>(name), Ok(Some(true)));
+    let choice = match (flag("https"), flag("ssh")) {
+        (true, true) => return Err(anyhow::anyhow!("--https and --ssh cannot be used together")),
+        (true, false) => Some(GitProtocol::Https),
+        (false, true) => Some(GitProtocol::Ssh),
+        (false, false) => None,
+    };
+    set_protocol_override(choice);
+    Ok(())
+}
+
 /// Flags shared by pull and sync.
 fn pull_args(c: CommandBuilder) -> CommandBuilder {
     c.arg(
@@ -424,6 +467,7 @@ fn handle_clone(matches: &ArgMatches, config: &RuntimeConfig) -> Result<()> {
     let url = matches.get_one::<String>("url").unwrap();
 
     let depth = parse_depth_arg(matches.get_one::<String>("depth"))?;
+    apply_protocol_flags(matches)?;
 
     println!("Cloning meta repository from: {}", url);
 
@@ -537,7 +581,8 @@ fn print_branch_line(name: &str, path: &Path, verbose: bool) {
 }
 
 /// Handler for the update command
-fn handle_update(_matches: &ArgMatches, _config: &RuntimeConfig) -> Result<()> {
+fn handle_update(matches: &ArgMatches, _config: &RuntimeConfig) -> Result<()> {
+    apply_protocol_flags(matches)?;
     println!("Cloning missing repositories...");
     print_summary(&clone_missing_repos()?);
     Ok(())
@@ -545,6 +590,7 @@ fn handle_update(_matches: &ArgMatches, _config: &RuntimeConfig) -> Result<()> {
 
 /// Handler for the sync command: clone what is missing, pull the rest.
 fn handle_sync(matches: &ArgMatches, config: &RuntimeConfig) -> Result<()> {
+    apply_protocol_flags(matches)?;
     let mut rows = clone_missing_repos()?;
     // Fresh clones are already current, so they are not pulled again.
     let cloned: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
@@ -1068,6 +1114,18 @@ impl MetaPlugin for GitPlugin {
         plugin.register_commands(app)
     }
 
+    fn settings(&self) -> Vec<metarepo_core::ConfigSetting> {
+        use metarepo_core::{ConfigSetting, ConfigValueType};
+        vec![ConfigSetting::new(
+            "git.protocol",
+            "How clones reach remotes. 'auto' uses the URL as written and retries over HTTPS when SSH to a known forge fails; 'ssh' never falls back; 'https' turns SSH URLs into HTTPS. Precedence: flag --https/--ssh > env METAREPO_GIT_PROTOCOL > this config > auto.",
+            ConfigValueType::String,
+        )
+        .with_default("auto")
+        .with_env("METAREPO_GIT_PROTOCOL")
+        .with_choices(["auto", "ssh", "https"])]
+    }
+
     fn handle_command(&self, matches: &ArgMatches, config: &RuntimeConfig) -> Result<()> {
         // Delegate to the builder-based plugin
         let plugin = Self::create_plugin();
@@ -1099,6 +1157,16 @@ impl Default for GitPlugin {
 mod tests {
     use super::*;
     use clap::Command as ClapCommand;
+
+    #[test]
+    fn git_protocol_is_a_declared_setting_with_choices() {
+        let settings = GitPlugin::new().settings();
+        let s = settings.iter().find(|s| s.key == "git.protocol").unwrap();
+        assert_eq!(s.choices.as_deref().unwrap(), ["auto", "ssh", "https"]);
+        assert!(s.coerce("https").is_ok());
+        let err = s.coerce("htps").unwrap_err();
+        assert!(err.contains("auto, ssh, https"), "{}", err);
+    }
 
     #[test]
     fn git_plugin_registers_push_fetch_checkout() {

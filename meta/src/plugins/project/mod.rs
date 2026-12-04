@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use colored::*;
-use git2::{Cred, FetchOptions, RemoteCallbacks, Repository, Status, StatusOptions};
+use git2::{Repository, Status, StatusOptions};
 use metarepo_core::{MetaConfig, NestedConfig, ProjectEntry};
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Write};
@@ -9,8 +9,8 @@ use std::process::Command;
 
 // Import shared git operations
 use crate::plugins::shared::{
-    clone_progress, clone_progress_text, clone_with_auth, create_default_worktree, format_bytes,
-    format_duration, print_summary, CloneGuard, Outcome, Spinner, SummaryRow,
+    clone_progress, clone_progress_text, clone_with_auth, create_default_worktree, fetch_origin,
+    format_bytes, format_duration, print_summary, CloneGuard, Outcome, Spinner, SummaryRow,
 };
 
 #[cfg(unix)]
@@ -1753,40 +1753,9 @@ fn pull_repository(repo: &Repository) -> Result<()> {
     let head = repo.head()?;
     let branch = head.shorthand().unwrap_or("main");
 
-    // Set up fetch options with authentication
-    let mut callbacks = RemoteCallbacks::new();
-    callbacks.credentials(|_url, username_from_url, allowed_types| {
-        if allowed_types.contains(git2::CredentialType::SSH_KEY) {
-            let username = username_from_url.unwrap_or("git");
-            if let Ok(home) = std::env::var("HOME") {
-                let ssh_dir = Path::new(&home).join(".ssh");
-                let key_names = ["id_ed25519", "id_rsa", "id_ecdsa", "id_dsa"];
-
-                for key_name in &key_names {
-                    let private_key = ssh_dir.join(key_name);
-                    if private_key.exists() {
-                        if let Ok(cred) = Cred::ssh_key(username, None, private_key.as_path(), None)
-                        {
-                            return Ok(cred);
-                        }
-                    }
-                }
-            }
-
-            if let Ok(cred) = Cred::ssh_key_from_agent(username) {
-                return Ok(cred);
-            }
-        }
-
-        Err(git2::Error::from_str("Authentication failed"))
-    });
-
-    let mut fetch_options = FetchOptions::new();
-    fetch_options.remote_callbacks(callbacks);
-
-    // Fetch from origin
-    let mut remote = repo.find_remote("origin")?;
-    remote.fetch(&[branch], Some(&mut fetch_options), None)?;
+    // Fetch from origin with the shared credential handling (credential
+    // helpers, ssh-agent, ~/.ssh/config, default keys).
+    fetch_origin(repo, &[branch])?;
 
     // Fast-forward merge
     let fetch_head = repo.find_reference("FETCH_HEAD")?;

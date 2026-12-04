@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use colored::*;
-use git2::{Cred, FetchOptions, RemoteCallbacks, Repository};
+use git2::RemoteCallbacks;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -80,7 +80,7 @@ impl Drop for CloneGuard {
     }
 }
 
-fn cancel_aware(callbacks: &mut RemoteCallbacks<'_>) {
+pub(super) fn cancel_aware(callbacks: &mut RemoteCallbacks<'_>) {
     callbacks.transfer_progress(|p| {
         RECV_OBJECTS.store(p.received_objects(), Ordering::Relaxed);
         TOTAL_OBJECTS.store(p.total_objects(), Ordering::Relaxed);
@@ -89,12 +89,9 @@ fn cancel_aware(callbacks: &mut RemoteCallbacks<'_>) {
     });
 }
 
-fn clone_error(e: git2::Error) -> anyhow::Error {
-    if CANCELLED.load(Ordering::SeqCst) {
-        anyhow::anyhow!("Clone cancelled by user")
-    } else {
-        anyhow::anyhow!("Failed to clone repository: {}", e)
-    }
+/// Whether Ctrl+C aborted the clone in progress.
+pub(super) fn is_cancelled() -> bool {
+    CANCELLED.load(Ordering::SeqCst)
 }
 
 /// Parse and validate a `--depth <N>` CLI argument value into a shallow-clone
@@ -158,123 +155,6 @@ pub fn refetch_shallow(repo_path: &Path, depth: i32) -> Result<()> {
     }
 
     Ok(())
-}
-
-/// Clone a repository with authentication support.
-///
-/// `depth` optionally requests a shallow clone with the given history depth.
-/// A value of `Some(d)` with `d <= 0` is rejected.
-pub fn clone_with_auth(
-    url: &str,
-    path: &Path,
-    bare: bool,
-    depth: Option<i32>,
-) -> Result<Repository> {
-    if let Some(d) = depth {
-        if d <= 0 {
-            return Err(anyhow::anyhow!(
-                "Invalid clone depth {}: depth must be a positive integer",
-                d
-            ));
-        }
-    }
-
-    // Check if this is an SSH URL
-    if url.starts_with("git@") || url.starts_with("ssh://") {
-        // Set up authentication callbacks for SSH
-        let mut callbacks = RemoteCallbacks::new();
-        callbacks.credentials(|_url, username_from_url, allowed_types| {
-            // Get the username (default to "git" for GitHub/GitLab/etc)
-            let username = username_from_url.unwrap_or("git");
-
-            // If SSH agent is requested, try it first
-            if allowed_types.contains(git2::CredentialType::SSH_KEY) {
-                // Try to find SSH keys in standard locations
-                if let Ok(home) = std::env::var("HOME") {
-                    let ssh_dir = Path::new(&home).join(".ssh");
-
-                    // Try common SSH key names in order of preference
-                    let key_names = ["id_ed25519", "id_rsa", "id_ecdsa", "id_dsa"];
-
-                    for key_name in &key_names {
-                        let private_key = ssh_dir.join(key_name);
-                        if private_key.exists() {
-                            // Check if there's a public key as well
-                            let public_key = ssh_dir.join(format!("{}.pub", key_name));
-                            let public_key_path = if public_key.exists() {
-                                Some(public_key.as_path())
-                            } else {
-                                None
-                            };
-
-                            if let Ok(cred) = Cred::ssh_key(
-                                username,
-                                public_key_path,
-                                private_key.as_path(),
-                                None, // No passphrase for now
-                            ) {
-                                return Ok(cred);
-                            }
-                        }
-                    }
-                }
-
-                // Try SSH agent as fallback
-                if let Ok(cred) = Cred::ssh_key_from_agent(username) {
-                    return Ok(cred);
-                }
-            }
-
-            // If we couldn't authenticate, return an error
-            Err(git2::Error::from_str(
-                "SSH authentication failed. Please ensure your SSH keys are set up correctly.",
-            ))
-        });
-
-        cancel_aware(&mut callbacks);
-        let mut fetch_options = FetchOptions::new();
-        fetch_options.remote_callbacks(callbacks);
-        if let Some(d) = depth {
-            fetch_options.depth(d);
-        }
-
-        // Build the repository with authentication
-        let mut builder = git2::build::RepoBuilder::new();
-        builder.fetch_options(fetch_options);
-
-        if bare {
-            builder.bare(true);
-        }
-
-        // Clone the repository
-        builder.clone(url, path).map_err(|e| {
-            if CANCELLED.load(Ordering::SeqCst) {
-                clone_error(e)
-            } else if e.to_string().contains("authentication") || e.to_string().contains("SSH") {
-                anyhow::anyhow!("SSH authentication failed. Please ensure:\n  1. Your SSH key is set up correctly (~/.ssh/id_ed25519 or ~/.ssh/id_rsa)\n  2. The key is added to your GitHub/GitLab account\n  3. You have access to the repository\n\nOriginal error: {}", e)
-            } else {
-                anyhow::anyhow!("Failed to clone repository: {}", e)
-            }
-        })
-    } else {
-        // For HTTPS URLs, use RepoBuilder without authentication callbacks so we
-        // can still apply a shallow-clone depth when requested.
-        let mut callbacks = RemoteCallbacks::new();
-        cancel_aware(&mut callbacks);
-        let mut fetch_options = FetchOptions::new();
-        fetch_options.remote_callbacks(callbacks);
-        if let Some(d) = depth {
-            fetch_options.depth(d);
-        }
-
-        let mut builder = git2::build::RepoBuilder::new();
-        builder.fetch_options(fetch_options);
-        if bare {
-            builder.bare(true);
-        }
-
-        builder.clone(url, path).map_err(clone_error)
-    }
 }
 
 /// Create a default worktree for a bare repository
@@ -370,31 +250,6 @@ mod tests {
         drop(g);
         assert!(!gone.exists());
         assert!(kept.exists());
-    }
-
-    #[test]
-    fn clone_with_auth_rejects_non_positive_depth() {
-        // A dummy, unreachable URL and path — the depth validation must fail
-        // before any network access or filesystem work is attempted.
-        let path = Path::new("/nonexistent/does-not-matter");
-
-        let err = match clone_with_auth("https://example.invalid/repo.git", path, false, Some(0)) {
-            Err(e) => e,
-            Ok(_) => panic!("depth of 0 must be rejected"),
-        };
-        assert_eq!(
-            err.to_string(),
-            "Invalid clone depth 0: depth must be a positive integer"
-        );
-
-        let err = match clone_with_auth("https://example.invalid/repo.git", path, false, Some(-1)) {
-            Err(e) => e,
-            Ok(_) => panic!("negative depth must be rejected"),
-        };
-        assert_eq!(
-            err.to_string(),
-            "Invalid clone depth -1: depth must be a positive integer"
-        );
     }
 
     #[test]

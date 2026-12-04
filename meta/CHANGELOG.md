@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- *(git)* `git.protocol` is a declared setting (`auto`, `ssh`, `https`), so `meta config set` validates it and `meta config list` shows it (#238)
+- *(git)* clones can use HTTPS instead of SSH. `--https` on `meta git clone`, `update` and `sync` turns SSH URLs into HTTPS ones, `--ssh` keeps SSH and never falls back, and the same choice can be made with `METAREPO_GIT_PROTOCOL` or `git.protocol` in `.metarepo`. By default, a clone whose SSH connection or authentication to github.com, gitlab.com, bitbucket.org, codeberg.org or git.sr.ht fails is retried once over HTTPS and says so. Setup and troubleshooting are in `docs/CLONING.md` (#238)
+- *(git)* SSH clones offer ssh-agent first, then the `IdentityFile` keys `~/.ssh/config` lists for the host, then the default key names, and they dial the `HostName`, `Port` and `User` the config gives an alias, so `github-work:` aliases and `ssh.github.com:443` setups work. A failed SSH login lists every identity offered and why each was skipped or rejected (#237)
+
 ### Fixed
 
+- *(git)* clones honor `url.<base>.insteadOf` and credential helpers. An SSH URL that git config rewrites to HTTPS used to fail on private repositories with a misleading SSH error, because credentials were only ever looked for as SSH keys, and HTTPS URLs had no credentials at all. HTTPS credentials now come from `git credential fill`, so `gh auth git-credential`, `osxkeychain`, `manager` and the rest work, and `origin` keeps the URL as written, like `git clone`, so `pushInsteadOf` applies on push. `meta project update` fetches the same way (#236)
+- *(git)* `--https`, and the automatic HTTPS retry, are no longer undone by an `insteadOf` rule that rewrites HTTPS back to SSH: the retry is dropped with a note naming the rule, and `--https` stops with a message naming it (#239)
+- *(git)* a URL holding a newline, carriage return or NUL is never sent to `git credential fill`, and a helper's credential is passed to `git credential approve` once it works and `git credential reject` when the server turns it down (#239)
+- *(git)* `meta project update` keeps `refs/remotes/origin/<branch>` current for projects whose origin goes through an ssh config alias (#239)
+- *(git)* a home-relative scp-like path on a self-hosted host keeps its meaning when the ssh config adds a port (`ssh://host:port/~/path`). Known forges keep an absolute path (`ssh://ssh.github.com:443/org/repo.git`), because GitHub rejects `~/org/repo.git` (#239)
 - *(skill)* `meta skill steal` takes `--user` (or `-g`) to install to `~/.claude/skills`. It was `--global`, which the top-level `--workspace` flag already answers to, so every debug build of `meta` panicked on start and the tests failed (#231)
 - *(deps)* `url` 2.5.9, for RUSTSEC-2026-0592 (stack overflow in `Url::origin()` on nested `blob:` URLs), which failed the security audit
 - *(deps)* `pin-project-lite` 0.2.19, because 0.2.17 was yanked from crates.io and `cargo deny check` fails on yanked crates, which failed the daily security run

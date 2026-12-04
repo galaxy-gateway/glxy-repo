@@ -1,12 +1,19 @@
+pub mod git_auth;
+pub mod git_clone;
 pub mod git_operations;
+pub mod git_transport;
+pub mod git_url;
 pub mod output_manager;
 pub mod spinner;
+pub mod ssh_config;
 pub mod summary;
 
+pub use git_clone::{clone_with_auth, fetch_origin};
 pub use git_operations::{
-    clone_progress, clone_progress_text, clone_with_auth, create_default_worktree,
-    detect_default_branch, parse_depth_arg, refetch_shallow, CloneGuard,
+    clone_progress, clone_progress_text, create_default_worktree, detect_default_branch,
+    parse_depth_arg, refetch_shallow, CloneGuard,
 };
+pub use git_transport::{set_protocol_override, GitProtocol};
 pub use output_manager::{JobStatus, OutputManager, ProgressIndicator, ProjectOutput};
 pub use spinner::{format_bytes, format_duration, Spinner};
 pub use summary::{output_detail, print_summary, Outcome, SummaryRow};

@@ -459,6 +459,9 @@ pub struct MetaConfig {
     pub plugin_allow_any_path: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<SkillSettings>, // `meta skill` configuration
+    /// Clone transport settings (the `git` block).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpSettings>, // experimental `meta mcp serve` policy
     /// Per-command `helpDescription` overrides keyed by dotted command path
@@ -477,6 +480,18 @@ pub struct MetaConfig {
     /// captured value is itself a table.
     #[serde(flatten, default, skip_serializing_if = "HashMap::is_empty")]
     pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// Clone transport settings (the `git` block in `.metarepo`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct GitSettings {
+    /// How `meta git clone` / `update` / `sync` and `meta repo add` reach
+    /// remotes: `auto` (default: the URL as written, falling back to HTTPS
+    /// when SSH to a known forge fails), `ssh` (never fall back), or `https`
+    /// (turn SSH URLs into HTTPS up front). Overridden by `--https` / `--ssh`
+    /// and the `METAREPO_GIT_PROTOCOL` env var.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
 }
 
 /// Configuration for the `meta skill` commands (the `[skill]` block in `.meta`).
@@ -624,6 +639,7 @@ impl Default for MetaConfig {
             allow_version_mismatch: None,
             plugin_allow_any_path: None,
             skill: None,
+            git: None,
             mcp: None,
             help_descriptions: None,
             extra: HashMap::new(),
