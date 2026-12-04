@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(git)* `--https`, and the automatic HTTPS retry, are no longer undone by an `insteadOf` rule that rewrites HTTPS back to SSH: the retry is dropped with a note naming the rule, and `--https` stops with a message naming it (#239)
 - *(git)* a URL holding a newline, carriage return or NUL is never sent to `git credential fill`, and a helper's credential is passed to `git credential approve` once it works and `git credential reject` when the server turns it down (#239)
 - *(git)* `meta project update` keeps `refs/remotes/origin/<branch>` current for projects whose origin goes through an ssh config alias (#239)
-- *(git)* a home-relative scp-like path keeps its meaning when the ssh config adds a port (`ssh://host:port/~/path`) (#239)
+- *(git)* a home-relative scp-like path on a self-hosted host keeps its meaning when the ssh config adds a port (`ssh://host:port/~/path`). Known forges keep an absolute path (`ssh://ssh.github.com:443/org/repo.git`), because GitHub rejects `~/org/repo.git` (#239)
 - *(skill)* `meta skill steal` takes `--user` (or `-g`) to install to `~/.claude/skills`. It was `--global`, which the top-level `--workspace` flag already answers to, so every debug build of `meta` panicked on start and the tests failed (#231)
 - *(deps)* `url` 2.5.9, for RUSTSEC-2026-0592 (stack overflow in `Url::origin()` on nested `blob:` URLs), which failed the security audit
 - *(deps)* `pin-project-lite` 0.2.19, because 0.2.17 was yanked from crates.io and `cargo deny check` fails on yanked crates, which failed the daily security run

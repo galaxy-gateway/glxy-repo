@@ -27,11 +27,17 @@ impl SshUrl {
             return format!("{}{}:{}", user, self.host, self.path);
         }
         let port = self.port.map(|p| format!(":{}", p)).unwrap_or_default();
-        // An scp-like path with no leading slash is relative to the home
-        // directory; in a URL that is spelled /~/path (libgit2 and OpenSSH
-        // both read it that way), whereas /path would be absolute.
+        // An scp-like path with no leading slash is home-relative. That is
+        // spelled /~/path (libgit2 and OpenSSH both read it that way).
+        // Known forges are the exception: their scp paths are already
+        // absolute from the repo root, and GitHub rejects ~/org/repo.git
+        // as "not a valid repository name".
         let path = if self.scp_like && !self.path.starts_with('/') {
-            format!("/~/{}", self.path)
+            if known_forge_https_host(&self.host).is_some() {
+                format!("/{}", self.path)
+            } else {
+                format!("/~/{}", self.path)
+            }
         } else {
             self.path.clone()
         };
@@ -271,8 +277,21 @@ mod tests {
         assert_eq!(s.render(), "git@github.com:org/repo.git");
         s.host = "ssh.github.com".into();
         s.port = Some(443);
-        // Home-relative scp path keeps its meaning behind a port.
-        assert_eq!(s.render(), "ssh://git@ssh.github.com:443/~/org/repo.git");
+        // Forges keep an absolute path: GitHub rejects ~/org/repo.git.
+        assert_eq!(s.render(), "ssh://git@ssh.github.com:443/org/repo.git");
+
+        let mut gh = parse_ssh("git@github.com:org/repo.git").unwrap();
+        gh.port = Some(443);
+        assert_eq!(gh.render(), "ssh://git@github.com:443/org/repo.git");
+
+        // Self-hosted scp paths stay home-relative behind a port.
+        let mut self_hosted = parse_ssh("git@git.example.com:org/r.git").unwrap();
+        self_hosted.port = Some(2222);
+        assert_eq!(
+            self_hosted.render(),
+            "ssh://git@git.example.com:2222/~/org/r.git"
+        );
+
         // An absolute scp path stays absolute.
         let mut abs = parse_ssh("git@host:/srv/git/r.git").unwrap();
         abs.port = Some(2222);
@@ -281,6 +300,24 @@ mod tests {
             to_https("ssh://git@github.com/~/org/r.git", false).as_deref(),
             Some("https://github.com/org/r.git")
         );
+        assert_eq!(
+            to_https("ssh://git@git.example.com:2222/~/org/r.git", true).as_deref(),
+            Some("https://git.example.com/org/r.git")
+        );
+    }
+
+    #[test]
+    fn known_forge_hosts_include_altssh_aliases() {
+        assert_eq!(known_forge_https_host("ssh.github.com"), Some("github.com"));
+        assert_eq!(
+            known_forge_https_host("altssh.gitlab.com"),
+            Some("gitlab.com")
+        );
+        assert_eq!(
+            known_forge_https_host("altssh.bitbucket.org"),
+            Some("bitbucket.org")
+        );
+        assert_eq!(known_forge_https_host("git.example.com"), None);
     }
 
     #[test]
