@@ -237,6 +237,18 @@ gh repo list ORG --limit 1000 --json name,url --jq '.[] | "\(.name) \(.url)"' \
 
 `meta git pull --shallow` re-truncates history after pulling.
 
+### SSH, HTTPS and credentials
+
+Clones honor your git setup: `url.<base>.insteadOf` rewrites, credential helpers such as `gh auth git-credential`, ssh-agent, and `IdentityFile` / `HostName` / `Port` from `~/.ssh/config`. SSH is not required. If SSH to GitHub, GitLab, Bitbucket, Codeberg or sourcehut cannot be reached, the clone is retried over HTTPS. To skip SSH entirely:
+
+```bash
+meta git clone --https git@github.com:acme/workspace.git   # or --ssh to never fall back
+export METAREPO_GIT_PROTOCOL=https                          # per machine
+meta config set git.protocol https                          # per workspace, in .metarepo
+```
+
+See [docs/CLONING.md](docs/CLONING.md) for setup and troubleshooting.
+
 ### The manifest
 
 `meta init` writes `.metarepo` (JSON). Prefer something else? `meta init --format yaml` or `--format toml`, and `meta config migrate yaml` converts later. Workspaces created by the Node.js tool use `.meta`; that name is read too, so they work unchanged. The repos in your manifest are the only thing `meta` knows about. No hidden state, no database, no daemon.
@@ -294,7 +306,7 @@ Start with [docs/PLUGIN_DEVELOPMENT.md](docs/PLUGIN_DEVELOPMENT.md) and the temp
 ## Documentation
 
 - [CLI reference](.claude/skills/meta-tool/SKILL.md): every command and flag
-- [Labels](docs/LABELS.md) · [Worktrees](docs/WORKTREE.md) · [Disabling repos](docs/DISABLING_PROJECTS.md) · [Config formats](docs/CONFIG_FORMATS.md) · [Shell completions](docs/SHELL_COMPLETIONS.md)
+- [Cloning over SSH or HTTPS](docs/CLONING.md) · [Labels](docs/LABELS.md) · [Worktrees](docs/WORKTREE.md) · [Disabling repos](docs/DISABLING_PROJECTS.md) · [Config formats](docs/CONFIG_FORMATS.md) · [Shell completions](docs/SHELL_COMPLETIONS.md)
 - [Plugin development](docs/PLUGIN_DEVELOPMENT.md) · [Plugin protocol](docs/PLUGIN_PROTOCOL_V1.md) · [Modules](docs/MODULES.md) · [Rules](docs/RULES.md)
 - [Harness integration](docs/HARNESS_INTEGRATION.md) · [MCP gateway](docs/MCP_GATEWAY.md)
 - [Architecture](docs/ARCHITECTURE.md) · [Product boundaries](docs/PRODUCT.md) · [Roadmap ideas](docs/TODO.md)
