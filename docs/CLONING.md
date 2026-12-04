@@ -51,7 +51,8 @@ Pick a mode with, highest precedence first:
    { "git": { "protocol": "https" } }
    ```
 
-   or `meta config set git.protocol https`.
+   or `meta config set git.protocol https` (the value is checked against
+   `auto`, `ssh` and `https`, and `meta config list` shows the setting).
 
 ## Setup
 
@@ -127,6 +128,9 @@ applies, and `Using HTTPS: <url>` in `https` mode. List your rewrites with
 
 ### Not covered yet
 
+- `IdentitiesOnly yes` in `~/.ssh/config` is not read, so ssh-agent is still
+  offered first and may authenticate as a different account than the
+  `IdentityFile` you configured ([#242](https://github.com/galaxy-gateway/glxy-repo/issues/242)).
 - `Match` blocks in `~/.ssh/config` are skipped, and `IdentityAgent` and
   `ProxyCommand`/`ProxyJump` are not used: libgit2 talks to the agent in
   `SSH_AUTH_SOCK` and connects directly.
