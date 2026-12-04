@@ -116,7 +116,7 @@ pub fn plan_clone(
     rewrites: &UrlRewrites,
     protocol: GitProtocol,
     ssh_host: &dyn Fn(&str) -> HostConfig,
-) -> ClonePlan {
+) -> Result<ClonePlan> {
     let mut notes = Vec::new();
     let effective = match rewrites.rewrite(url, Direction::Fetch) {
         Some(r) => {
@@ -137,9 +137,25 @@ pub fn plan_clone(
         Some(s) => ssh_transport_url(&effective, &ssh_host(&s.host)),
         None => effective.clone(),
     };
-    match protocol {
+    // libgit2 applies insteadOf once more to whatever URL it is given, so an
+    // HTTPS URL that a rule turns back into SSH would be dialed over SSH.
+    let rewritten_to_ssh = |https: &str| {
+        rewrites
+            .rewrite(https, Direction::Fetch)
+            .filter(|r| is_ssh(&r.url))
+    };
+    Ok(match protocol {
         GitProtocol::Https if is_ssh(&effective) => match to_https(&dialed, true) {
             Some(https) => {
+                if let Some(back) = rewritten_to_ssh(&https) {
+                    return Err(anyhow::anyhow!(
+                        "Cannot clone {} over HTTPS: {} rewrites {} back to {}. Remove that rule or clone with --ssh",
+                        url,
+                        back.rule,
+                        https,
+                        back.url
+                    ));
+                }
                 notes.push(format!("Using HTTPS: {}", https));
                 ClonePlan {
                     primary: https.clone(),
@@ -156,7 +172,16 @@ pub fn plan_clone(
             },
         },
         GitProtocol::Auto => ClonePlan {
-            fallback: to_https(&dialed, false),
+            fallback: to_https(&dialed, false).filter(|https| match rewritten_to_ssh(https) {
+                Some(back) => {
+                    notes.push(format!(
+                        "No HTTPS fallback: {} rewrites {} back to {}",
+                        back.rule, https, back.url
+                    ));
+                    false
+                }
+                None => true,
+            }),
             primary: effective,
             stored: url.to_string(),
             notes,
@@ -167,7 +192,7 @@ pub fn plan_clone(
             stored: url.to_string(),
             notes,
         },
-    }
+    })
 }
 
 /// The URL libgit2 should dial for an SSH remote, with the alias's
@@ -218,7 +243,39 @@ mod tests {
     }
 
     fn plan(url: &str, r: &UrlRewrites, p: GitProtocol) -> ClonePlan {
-        plan_clone(url, r, p, &no_ssh_config)
+        plan_clone(url, r, p, &no_ssh_config).unwrap()
+    }
+
+    fn https_to_ssh() -> UrlRewrites {
+        UrlRewrites::from_entries(vec![(
+            "url.git@github.com:.insteadof",
+            "https://github.com/",
+        )])
+    }
+
+    #[test]
+    fn https_mode_fails_when_a_rule_rewrites_it_back_to_ssh() {
+        let err = plan_clone(
+            "git@github.com:o/r.git",
+            &https_to_ssh(),
+            GitProtocol::Https,
+            &no_ssh_config,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("url.git@github.com:.insteadOf"), "{}", err);
+        assert!(err.contains("https://github.com/o/r.git"), "{}", err);
+        assert!(err.contains("--ssh"), "{}", err);
+    }
+
+    #[test]
+    fn auto_mode_drops_a_fallback_that_a_rule_rewrites_back_to_ssh() {
+        let p = plan("git@github.com:o/r.git", &https_to_ssh(), GitProtocol::Auto);
+        assert_eq!(p.primary, "git@github.com:o/r.git");
+        assert_eq!(p.fallback, None);
+        assert!(p.notes.iter().any(
+            |n| n.contains("No HTTPS fallback") && n.contains("url.git@github.com:.insteadOf")
+        ));
     }
 
     #[test]
@@ -228,10 +285,10 @@ mod tests {
             ..Default::default()
         };
         let none = UrlRewrites::default();
-        let p = plan_clone("gh-work:o/r.git", &none, GitProtocol::Auto, &alias);
+        let p = plan_clone("gh-work:o/r.git", &none, GitProtocol::Auto, &alias).unwrap();
         assert_eq!(p.primary, "gh-work:o/r.git");
         assert_eq!(p.fallback.as_deref(), Some("https://github.com/o/r.git"));
-        let p = plan_clone("gh-work:o/r.git", &none, GitProtocol::Https, &alias);
+        let p = plan_clone("gh-work:o/r.git", &none, GitProtocol::Https, &alias).unwrap();
         assert_eq!(p.primary, "https://github.com/o/r.git");
     }
 

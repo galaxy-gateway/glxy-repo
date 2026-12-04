@@ -39,7 +39,7 @@ pub fn clone_with_auth(
         &UrlRewrites::from_git_config(),
         effective_protocol()?,
         &ssh_config::load_for_host,
-    );
+    )?;
     for note in &plan.notes {
         println!("     {}", note.bright_black());
     }
