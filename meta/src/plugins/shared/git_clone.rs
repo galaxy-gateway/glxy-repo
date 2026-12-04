@@ -104,8 +104,7 @@ pub fn fetch_origin(repo: &Repository, refspecs: &[&str]) -> Result<()> {
 
     // A ~/.ssh/config alias has to be dialed by its real host and port.
     let result = if transport != url {
-        repo.remote_anonymous(&transport)?
-            .fetch(refspecs, Some(&mut fetch_options), None)
+        fetch_anonymous(repo, &transport, refspecs, &mut fetch_options)
     } else {
         remote.fetch(refspecs, Some(&mut fetch_options), None)
     };
@@ -115,6 +114,34 @@ pub fn fetch_origin(repo: &Repository, refspecs: &[&str]) -> Result<()> {
     })?;
     provider.borrow_mut().finish_ok();
     Ok(())
+}
+
+/// Branch names as `origin` refspecs. An anonymous remote has no configured
+/// refspec, so without a destination the fetch would leave
+/// `refs/remotes/origin/<branch>` stale and the branch would read as ahead
+/// after a fast-forward. Entries that already name a destination are kept.
+fn tracking_refspecs(refspecs: &[&str]) -> Vec<String> {
+    refspecs
+        .iter()
+        .map(|r| {
+            if r.contains(':') {
+                return r.to_string();
+            }
+            let branch = r.strip_prefix("refs/heads/").unwrap_or(r);
+            format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")
+        })
+        .collect()
+}
+
+fn fetch_anonymous(
+    repo: &Repository,
+    url: &str,
+    refspecs: &[&str],
+    options: &mut FetchOptions<'_>,
+) -> std::result::Result<(), git2::Error> {
+    let specs = tracking_refspecs(refspecs);
+    repo.remote_anonymous(url)?
+        .fetch(&specs, Some(options), None)
 }
 
 fn host_config_for(url: &str) -> HostConfig {
@@ -329,6 +356,55 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn tracking_refspecs_name_the_origin_ref() {
+        assert_eq!(
+            tracking_refspecs(&["main", "refs/heads/dev", "+refs/heads/x:refs/y"]),
+            vec![
+                "+refs/heads/main:refs/remotes/origin/main",
+                "+refs/heads/dev:refs/remotes/origin/dev",
+                "+refs/heads/x:refs/y",
+            ]
+        );
+    }
+
+    fn commit_on(repo: &Repository, msg: &str) -> git2::Oid {
+        let sig = git2::Signature::now("t", "t@example.com").unwrap();
+        let tree = repo.treebuilder(None).unwrap().write().unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        let parents: Vec<_> = repo
+            .head()
+            .ok()
+            .and_then(|h| h.peel_to_commit().ok())
+            .into_iter()
+            .collect();
+        let parents: Vec<&git2::Commit> = parents.iter().collect();
+        repo.commit(Some("HEAD"), &sig, &sig, msg, &tree, &parents)
+            .unwrap()
+    }
+
+    #[test]
+    fn anonymous_fetch_updates_the_origin_tracking_ref() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = Repository::init(tmp.path().join("src")).unwrap();
+        commit_on(&src, "one");
+        let branch = src.head().unwrap().shorthand().unwrap().to_string();
+        let url = src.path().parent().unwrap().to_string_lossy().to_string();
+        let clone = Repository::clone(&url, tmp.path().join("dst")).unwrap();
+        let second = commit_on(&src, "two");
+
+        let mut opts = FetchOptions::new();
+        // The dialed URL differs from origin's, as it does for an ssh alias.
+        fetch_anonymous(&clone, &url, &[branch.as_str()], &mut opts).unwrap();
+
+        let tracking = clone
+            .refname_to_id(&format!("refs/remotes/origin/{branch}"))
+            .unwrap();
+        assert_eq!(tracking, second);
+        let fetch_head = clone.find_reference("FETCH_HEAD").unwrap();
+        assert_eq!(fetch_head.target(), Some(second));
     }
 
     #[test]
