@@ -112,7 +112,9 @@ pub fn fetch_origin(repo: &Repository, refspecs: &[&str]) -> Result<()> {
     result.map_err(|error| {
         let failure = Failure::new(&url, error, &provider.borrow());
         anyhow::anyhow!(failure.render())
-    })
+    })?;
+    provider.borrow_mut().finish_ok();
+    Ok(())
 }
 
 fn host_config_for(url: &str) -> HostConfig {
@@ -144,9 +146,11 @@ fn clone_once(
     let mut builder = git2::build::RepoBuilder::new();
     builder.fetch_options(fetch_options);
     builder.bare(bare);
-    builder
+    let repo = builder
         .clone(&transport, path)
-        .map_err(|error| Failure::new(url, error, &provider.borrow()))
+        .map_err(|error| Failure::new(url, error, &provider.borrow()))?;
+    provider.borrow_mut().finish_ok();
+    Ok(repo)
 }
 
 /// A failed clone or fetch and everything needed to explain it.

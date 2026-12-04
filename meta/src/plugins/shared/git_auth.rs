@@ -7,6 +7,9 @@
 //! - HTTPS: whatever `git credential fill` returns, so every
 //!   `credential.helper` the git CLI would use (gh, osxkeychain, manager,
 //!   store, URL-scoped helpers) works unchanged.
+//!   A credential the server accepts is passed to `git credential approve`
+//!   and one it rejects to `git credential reject`, so helpers that store
+//!   what they obtained (or forget what failed) behave as they do under git.
 //! - SSH: ssh-agent first, then the `IdentityFile` keys `~/.ssh/config` lists
 //!   for the host, then the default key names.
 
@@ -105,6 +108,10 @@ pub fn agent_available() -> bool {
 /// Looks up HTTPS credentials for a URL (`git credential fill` outside tests).
 type FillFn = fn(&str, Option<&str>) -> Result<Option<(String, String)>, String>;
 
+/// Tells git what became of a credential: `approve` or `reject`, with the
+/// URL, user name and password.
+type ReportFn = fn(&str, &str, &str, &str);
+
 /// Hands libgit2 one credential per callback and keeps a log of attempts.
 pub struct CredentialProvider {
     ssh_user: String,
@@ -120,6 +127,9 @@ pub struct CredentialProvider {
     /// Set once there was nothing left to offer for any credential type.
     pub exhausted: bool,
     fill: FillFn,
+    report: ReportFn,
+    /// The helper-provided credential in flight: (url, user, password).
+    offered_helper: Option<(String, String, String)>,
 }
 
 impl CredentialProvider {
@@ -136,6 +146,8 @@ impl CredentialProvider {
             ssh_exhausted: false,
             exhausted: false,
             fill: git_credential_fill,
+            report: git_credential_report,
+            offered_helper: None,
         }
     }
 
@@ -157,6 +169,10 @@ impl CredentialProvider {
     ) -> Result<Cred, git2::Error> {
         if let Some(p) = self.pending.take() {
             self.log.push(format!("{}: rejected", p));
+        }
+        // Asked again, so the server turned down the helper's credential.
+        if let Some((u, name, pass)) = self.offered_helper.take() {
+            (self.report)("reject", &u, &name, &pass);
         }
         let user = username_from_url.unwrap_or(&self.ssh_user).to_string();
         if allowed.contains(CredentialType::USERNAME) {
@@ -194,6 +210,7 @@ impl CredentialProvider {
             match (self.fill)(url, username_from_url) {
                 Ok(Some((u, p))) => {
                     self.pending = Some(format!("git credential helper (user {})", u));
+                    self.offered_helper = Some((url.to_string(), u.clone(), p.clone()));
                     return Cred::userpass_plaintext(&u, &p);
                 }
                 Ok(None) => self
@@ -204,6 +221,13 @@ impl CredentialProvider {
         }
         self.exhausted = true;
         Err(git2::Error::from_str("no more credentials to try"))
+    }
+
+    /// The operation succeeded: tell git its helper's credential worked.
+    pub fn finish_ok(&mut self) {
+        if let Some((u, name, pass)) = self.offered_helper.take() {
+            (self.report)("approve", &u, &name, &pass);
+        }
     }
 
     /// Everything tried so far, including the identity in flight when the
@@ -224,6 +248,9 @@ pub fn git_credential_fill(
     url: &str,
     username: Option<&str>,
 ) -> Result<Option<(String, String)>, String> {
+    if !credential_value_ok(url) || username.is_some_and(|u| !credential_value_ok(u)) {
+        return Ok(None);
+    }
     let mut child = Command::new("git")
         .args(["credential", "fill"])
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -251,6 +278,45 @@ pub fn git_credential_fill(
     Ok(parse_credential_output(&String::from_utf8_lossy(
         &out.stdout,
     )))
+}
+
+/// Whether a value is safe to write into git's line-based credential
+/// protocol. A newline, carriage return or NUL would let a crafted URL add
+/// lines of its own (CVE-2020-5260) and get credentials for another host.
+pub fn credential_value_ok(v: &str) -> bool {
+    !v.contains(['\n', '\r', '\0'])
+}
+
+/// Tell git whether a credential worked (`action` is `approve` or `reject`),
+/// so its helpers can store or erase it. Best effort: failures are ignored.
+pub fn git_credential_report(action: &str, url: &str, username: &str, password: &str) {
+    if !matches!(action, "approve" | "reject")
+        || ![url, username, password]
+            .iter()
+            .all(|v| credential_value_ok(v))
+    {
+        return;
+    }
+    let Ok(mut child) = Command::new("git")
+        .args(["credential", action])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(
+            format!(
+                "url={}\nusername={}\npassword={}\n\n",
+                url, username, password
+            )
+            .as_bytes(),
+        );
+    }
+    let _ = child.wait();
 }
 
 /// Pull `username` and `password` out of `git credential` output.
@@ -392,5 +458,85 @@ mod tests {
             Some(("u".into(), "p=q".into()))
         );
         assert_eq!(parse_credential_output("protocol=https\n"), None);
+    }
+
+    #[test]
+    fn fill_refuses_values_that_could_inject_protocol_lines() {
+        for bad in [
+            "https://a/x\nhost=evil.example",
+            "https://a/x\rhost=e",
+            "https://a/\0x",
+        ] {
+            assert_eq!(git_credential_fill(bad, None), Ok(None), "{:?}", bad);
+            assert_eq!(
+                git_credential_fill("https://github.com/o/r.git", Some(bad)),
+                Ok(None)
+            );
+        }
+        assert!(credential_value_ok("https://github.com/o/r.git"));
+        assert!(!credential_value_ok("a\nb"));
+    }
+
+    thread_local! {
+        static REPORTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn record(action: &str, url: &str, user: &str, pass: &str) {
+        REPORTS.with(|r| {
+            r.borrow_mut()
+                .push(format!("{} {} {} {}", action, url, user, pass))
+        });
+    }
+
+    fn reports() -> Vec<String> {
+        REPORTS.with(|r| std::mem::take(&mut *r.borrow_mut()))
+    }
+
+    fn helper_provider() -> CredentialProvider {
+        let mut p = CredentialProvider::new("git", vec![], vec![]);
+        p.fill = |_, _| Ok(Some(("codes".into(), "tok".into())));
+        p.report = record;
+        reports();
+        p
+    }
+
+    #[test]
+    fn accepted_helper_credential_is_approved() {
+        let mut p = helper_provider();
+        let url = "https://github.com/o/r.git";
+        assert!(p
+            .credentials(url, None, CredentialType::USER_PASS_PLAINTEXT)
+            .is_ok());
+        assert!(
+            reports().is_empty(),
+            "nothing is reported before the outcome"
+        );
+        p.finish_ok();
+        assert_eq!(reports(), vec![format!("approve {} codes tok", url)]);
+        p.finish_ok();
+        assert!(reports().is_empty(), "approved once only");
+    }
+
+    #[test]
+    fn rejected_helper_credential_is_rejected_not_approved() {
+        let mut p = helper_provider();
+        let url = "https://github.com/o/r.git";
+        assert!(p
+            .credentials(url, None, CredentialType::USER_PASS_PLAINTEXT)
+            .is_ok());
+        // libgit2 asks again: the server refused it.
+        assert!(p
+            .credentials(url, None, CredentialType::USER_PASS_PLAINTEXT)
+            .is_err());
+        assert_eq!(reports(), vec![format!("reject {} codes tok", url)]);
+        p.finish_ok();
+        assert!(reports().is_empty());
+    }
+
+    #[test]
+    fn ssh_success_reports_nothing() {
+        let mut p = helper_provider();
+        p.finish_ok();
+        assert!(reports().is_empty());
     }
 }
