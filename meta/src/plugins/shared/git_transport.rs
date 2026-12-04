@@ -380,7 +380,7 @@ mod tests {
         };
         assert_eq!(
             ssh_transport_url("github.com:o/r.git", &alias),
-            "ssh://git@ssh.github.com:443/o/r.git"
+            "ssh://git@ssh.github.com:443/~/o/r.git"
         );
         let plain = HostConfig::default();
         assert_eq!(

@@ -5,7 +5,7 @@
 use super::git_auth::CredentialProvider;
 use super::git_operations::{cancel_aware, is_cancelled};
 use super::git_transport::{
-    effective_protocol, is_fallback_error, plan_clone, ssh_transport_url, PROTOCOL_ENV,
+    effective_protocol, is_fallback_error, plan_clone, ssh_transport_url, ClonePlan, PROTOCOL_ENV,
 };
 use super::git_url::{parse_ssh, UrlRewrites};
 use super::ssh_config::{self, HostConfig};
@@ -40,6 +40,16 @@ pub fn clone_with_auth(
         effective_protocol()?,
         &ssh_config::load_for_host,
     )?;
+    clone_with_plan(&plan, path, bare, depth)
+}
+
+/// Clone according to an already made plan.
+fn clone_with_plan(
+    plan: &ClonePlan,
+    path: &Path,
+    bare: bool,
+    depth: Option<i32>,
+) -> Result<Repository> {
     for note in &plan.notes {
         println!("     {}", note.bright_black());
     }
@@ -266,6 +276,7 @@ impl Failure {
 
 #[cfg(test)]
 mod tests {
+    use super::super::git_transport::GitProtocol;
     use super::*;
 
     fn failure(url: &str, class: git2::ErrorClass, attempts: &[&str], exhausted: bool) -> Failure {
@@ -419,7 +430,14 @@ mod tests {
             .unwrap();
         let url = src.to_string_lossy().to_string();
         let dest = tmp.path().join("dest");
-        let cloned = clone_with_auth(&url, &dest, true, None).unwrap();
+        // Planned directly so the environment (METAREPO_GIT_PROTOCOL, a
+        // .metarepo above the checkout, git config rewrites, ~/.ssh/config)
+        // cannot change the outcome.
+        let plan = plan_clone(&url, &UrlRewrites::default(), GitProtocol::Auto, &|_| {
+            HostConfig::default()
+        })
+        .unwrap();
+        let cloned = clone_with_plan(&plan, &dest, true, None).unwrap();
         assert!(cloned.is_bare());
         let origin = cloned.find_remote("origin").unwrap();
         assert_eq!(origin.url().ok(), Some(url.as_str()));

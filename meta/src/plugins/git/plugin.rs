@@ -1114,6 +1114,18 @@ impl MetaPlugin for GitPlugin {
         plugin.register_commands(app)
     }
 
+    fn settings(&self) -> Vec<metarepo_core::ConfigSetting> {
+        use metarepo_core::{ConfigSetting, ConfigValueType};
+        vec![ConfigSetting::new(
+            "git.protocol",
+            "How clones reach remotes. 'auto' uses the URL as written and retries over HTTPS when SSH to a known forge fails; 'ssh' never falls back; 'https' turns SSH URLs into HTTPS. Precedence: flag --https/--ssh > env METAREPO_GIT_PROTOCOL > this config > auto.",
+            ConfigValueType::String,
+        )
+        .with_default("auto")
+        .with_env("METAREPO_GIT_PROTOCOL")
+        .with_choices(["auto", "ssh", "https"])]
+    }
+
     fn handle_command(&self, matches: &ArgMatches, config: &RuntimeConfig) -> Result<()> {
         // Delegate to the builder-based plugin
         let plugin = Self::create_plugin();
@@ -1145,6 +1157,16 @@ impl Default for GitPlugin {
 mod tests {
     use super::*;
     use clap::Command as ClapCommand;
+
+    #[test]
+    fn git_protocol_is_a_declared_setting_with_choices() {
+        let settings = GitPlugin::new().settings();
+        let s = settings.iter().find(|s| s.key == "git.protocol").unwrap();
+        assert_eq!(s.choices.as_deref().unwrap(), ["auto", "ssh", "https"]);
+        assert!(s.coerce("https").is_ok());
+        let err = s.coerce("htps").unwrap_err();
+        assert!(err.contains("auto, ssh, https"), "{}", err);
+    }
 
     #[test]
     fn git_plugin_registers_push_fetch_checkout() {

@@ -27,8 +27,15 @@ impl SshUrl {
             return format!("{}{}:{}", user, self.host, self.path);
         }
         let port = self.port.map(|p| format!(":{}", p)).unwrap_or_default();
-        let path = self.path.trim_start_matches('/');
-        format!("ssh://{}{}{}/{}", user, self.host, port, path)
+        // An scp-like path with no leading slash is relative to the home
+        // directory; in a URL that is spelled /~/path (libgit2 and OpenSSH
+        // both read it that way), whereas /path would be absolute.
+        let path = if self.scp_like && !self.path.starts_with('/') {
+            format!("/~/{}", self.path)
+        } else {
+            self.path.clone()
+        };
+        format!("ssh://{}{}{}{}", user, self.host, port, path)
     }
 }
 
@@ -116,7 +123,7 @@ pub fn to_https(url: &str, any_host: bool) -> Option<String> {
     Some(format!(
         "https://{}/{}",
         host,
-        ssh.path.trim_start_matches('/')
+        ssh.path.trim_start_matches('/').trim_start_matches("~/")
     ))
 }
 
@@ -264,7 +271,16 @@ mod tests {
         assert_eq!(s.render(), "git@github.com:org/repo.git");
         s.host = "ssh.github.com".into();
         s.port = Some(443);
-        assert_eq!(s.render(), "ssh://git@ssh.github.com:443/org/repo.git");
+        // Home-relative scp path keeps its meaning behind a port.
+        assert_eq!(s.render(), "ssh://git@ssh.github.com:443/~/org/repo.git");
+        // An absolute scp path stays absolute.
+        let mut abs = parse_ssh("git@host:/srv/git/r.git").unwrap();
+        abs.port = Some(2222);
+        assert_eq!(abs.render(), "ssh://git@host:2222/srv/git/r.git");
+        assert_eq!(
+            to_https("ssh://git@github.com/~/org/r.git", false).as_deref(),
+            Some("https://github.com/org/r.git")
+        );
     }
 
     #[test]
