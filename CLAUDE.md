@@ -1,5 +1,7 @@
 ## Git / Commits
 
+Follow the issue coordination rules in [AGENTS.md](AGENTS.md).
+
 - After completing a task or coherent phase of work, **stage and commit automatically** without waiting for the user to say commit. Do not only paste a suggested message and stop.
 - Commit messages must use commitizen / Conventional Commits formatting, be detailed about the files and intent of the change, and include package version numbers when the version changed.
 - Prefer GPG-signed commits (`git commit -S`). After committing, verify the signature (`git log --show-signature -1`). If signing fails or no signing key is available, fall back to an unsigned commit and note that in the reply.
