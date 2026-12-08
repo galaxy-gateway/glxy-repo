@@ -1,6 +1,8 @@
-## Git / Commits
+## Issue coordination
 
 Follow the issue coordination rules in [AGENTS.md](AGENTS.md).
+
+## Git / Commits
 
 - After completing a task or coherent phase of work, **stage and commit automatically** without waiting for the user to say commit. Do not only paste a suggested message and stop.
 - Commit messages must use commitizen / Conventional Commits formatting, be detailed about the files and intent of the change, and include package version numbers when the version changed.
