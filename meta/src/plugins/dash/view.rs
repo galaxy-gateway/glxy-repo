@@ -7,6 +7,7 @@ use jiff::{Timestamp, ToSpan};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
+use super::charts;
 use super::start::Wanted;
 use super::workspaces::Workspace;
 use super::{Ci, Issue, Item, Move, Project, ProjectState, Section, Session, Snapshot, Tier};
@@ -182,6 +183,7 @@ impl Ui {
     /// idle worktrees, and what a project's cost breaks down into.
     fn starts_folded(key: &str) -> bool {
         key == "projects:dormant"
+            || key == "projects:activity"
             || key == "board:idle"
             || key.starts_with("cost:")
             || (key.starts_with("issues:") && key != "issues:@urgent")
@@ -811,6 +813,10 @@ fn project_row(out: &mut Out, project: &Project) {
         ProjectState::NotGit => cells.push(("  not a git repo".to_string(), Tone::Bad)),
         ProjectState::NoWorktree => cells.push(("  no main worktree".to_string(), Tone::Bad)),
     }
+    let spark = charts::activity(&project.weekly);
+    if !spark.is_empty() {
+        cells.push((format!("  {spark}"), Tone::Accent));
+    }
     let flying = snapshot
         .board
         .iter()
@@ -826,6 +832,15 @@ fn project_row(out: &mut Out, project: &Project) {
         .count();
     if failing > 0 {
         cells.push((format!(" · {failing} failing"), Tone::Bad));
+    }
+    let own: Vec<&Item> = snapshot
+        .board
+        .iter()
+        .filter(|i| i.project == project.name)
+        .collect();
+    let strip = charts::worktree_strip(&own);
+    if !strip.is_empty() {
+        cells.push((format!("  {strip}"), Tone::Dim));
     }
     let open = snapshot
         .issues
@@ -972,15 +987,34 @@ fn upkeep(out: &mut Out) {
     }
 }
 
+/// Projects per tier, in tier order, empty tiers left out.
+pub(super) fn tier_counts(snapshot: &Snapshot) -> Vec<(String, usize)> {
+    Tier::ALL
+        .into_iter()
+        .map(|t| {
+            (
+                t.as_str().to_string(),
+                snapshot
+                    .projects
+                    .iter()
+                    .filter(|p| p.tier == Some(t))
+                    .count(),
+            )
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
 fn projects(out: &mut Out) {
     upkeep(out);
     let snapshot = out.snapshot;
     let mut list: Vec<&Project> = snapshot.projects.iter().collect();
     list.sort_by_key(|project| project.name.to_lowercase());
     if !snapshot.has_tiers {
-        for project in list {
+        for project in &list {
             project_row(out, project);
         }
+        chart_section(out, &list);
         return;
     }
     for tier in Tier::ALL.into_iter().map(Some).chain([None]) {
@@ -999,6 +1033,40 @@ fn projects(out: &mut Out) {
         ) {
             for project in own {
                 project_row(out, project);
+            }
+        }
+    }
+    chart_section(out, &list);
+}
+
+/// Charts under the project list: tier bars, then the activity heatmap.
+fn chart_section(out: &mut Out, list: &[&Project]) {
+    let snapshot = out.snapshot;
+    if snapshot.has_tiers {
+        for line in charts::tier_bars(&tier_counts(snapshot)) {
+            out.note(0, vec![(line, Tone::Dim)]);
+        }
+    }
+    let top = list
+        .iter()
+        .flat_map(|p| p.weekly.iter().copied())
+        .max()
+        .unwrap_or(0);
+    if top > 0 {
+        out.gap();
+        let weeks = format!("{} weeks", charts::WEEKS);
+        if out.heading(0, "projects:activity", "Activity", Tone::Title, &weeks) {
+            let width = list.iter().map(|p| p.name.len()).max().unwrap_or(0);
+            for project in list {
+                let cells = vec![(
+                    format!(
+                        "{:<width$}  {}",
+                        project.name,
+                        charts::heat_row(&project.weekly, top)
+                    ),
+                    Tone::Dim,
+                )];
+                out.note(1, cells);
             }
         }
     }
@@ -1317,7 +1385,7 @@ fn now(out: &mut Out) {
 }
 
 /// Values as one row of block characters, the tallest filling the cell.
-fn spark(values: &[f64]) -> String {
+pub(super) fn spark(values: &[f64]) -> String {
     let top = values.iter().copied().fold(0.0, f64::max);
     values
         .iter()
@@ -1332,7 +1400,7 @@ fn spark(values: &[f64]) -> String {
         .collect()
 }
 
-fn bar(share: f64) -> String {
+pub(super) fn bar(share: f64) -> String {
     let eighths = (share.clamp(0.0, 1.0) * 64.0).round() as usize;
     if eighths == 0 {
         return "▏".to_string();
@@ -1776,6 +1844,7 @@ pub(super) mod tests {
             slug: Some(format!("org/{name}")),
             changes: Vec::new(),
             recent: Vec::new(),
+            weekly: vec![0; 12],
         }
     }
 

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod actions;
 pub mod branches;
+mod charts;
 mod cost;
 mod drift;
 mod github;
