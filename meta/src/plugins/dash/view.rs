@@ -813,9 +813,26 @@ fn project_row(out: &mut Out, project: &Project) {
         ProjectState::NotGit => cells.push(("  not a git repo".to_string(), Tone::Bad)),
         ProjectState::NoWorktree => cells.push(("  no main worktree".to_string(), Tone::Bad)),
     }
-    let spark = charts::activity(&project.weekly);
-    if !spark.is_empty() {
-        cells.push((format!("  {spark}"), Tone::Accent));
+    // With any activity charted, pad the name so the sparklines line up.
+    if snapshot
+        .projects
+        .iter()
+        .any(|p| p.weekly.iter().any(|&n| n > 0))
+    {
+        let width = snapshot
+            .projects
+            .iter()
+            .map(|p| p.name.chars().count())
+            .max()
+            .unwrap_or(0);
+        cells[0].0 = format!("{:<width$}", project.name);
+        let spark = charts::activity(&project.weekly);
+        let spark = if spark.is_empty() {
+            " ".repeat(charts::WEEKS)
+        } else {
+            spark
+        };
+        cells.insert(1, (format!("  {spark}"), Tone::Accent));
     }
     let flying = snapshot
         .board
@@ -1043,8 +1060,9 @@ fn projects(out: &mut Out) {
 fn chart_section(out: &mut Out, list: &[&Project]) {
     let snapshot = out.snapshot;
     if snapshot.has_tiers {
+        out.gap();
         for line in charts::tier_bars(&tier_counts(snapshot)) {
-            out.note(0, vec![(line, Tone::Dim)]);
+            out.note(1, vec![(line, Tone::Dim)]);
         }
     }
     let top = list
@@ -1064,7 +1082,7 @@ fn chart_section(out: &mut Out, list: &[&Project]) {
                         project.name,
                         charts::heat_row(&project.weekly, top)
                     ),
-                    Tone::Dim,
+                    Tone::Accent,
                 )];
                 out.note(1, cells);
             }
