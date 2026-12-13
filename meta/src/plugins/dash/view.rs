@@ -1027,11 +1027,11 @@ fn projects(out: &mut Out) {
     let snapshot = out.snapshot;
     let mut list: Vec<&Project> = snapshot.projects.iter().collect();
     list.sort_by_key(|project| project.name.to_lowercase());
+    chart_section(out, &list);
     if !snapshot.has_tiers {
         for project in &list {
             project_row(out, project);
         }
-        chart_section(out, &list);
         return;
     }
     for tier in Tier::ALL.into_iter().map(Some).chain([None]) {
@@ -1053,14 +1053,19 @@ fn projects(out: &mut Out) {
             }
         }
     }
-    chart_section(out, &list);
 }
 
-/// Charts under the project list: tier bars, then the activity heatmap.
+/// Charts above the project list: tier bars, then the activity heatmap. A
+/// filter hides them, since workspace totals do not describe a few rows.
 fn chart_section(out: &mut Out, list: &[&Project]) {
     let snapshot = out.snapshot;
+    if !out.ui.filter.trim().is_empty() {
+        return;
+    }
     if snapshot.has_tiers {
-        out.gap();
+        if !out.rows.is_empty() {
+            out.gap();
+        }
         for line in charts::tier_bars(&tier_counts(snapshot)) {
             out.note(1, vec![(line, Tone::Dim)]);
         }
@@ -2044,6 +2049,17 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn tier_bars_lead_the_projects_and_a_filter_hides_them() {
+        let (snap, mut ui) = (snapshot(), Ui::default());
+        let lines = texts(&rows(View::Projects, &snap, &ui, None));
+        assert!(lines[0].trim_start().starts_with("active") && lines[0].ends_with(" 1"));
+        assert!(at(&lines, "▾ Active  1") > 2);
+        ui.filter = "claw".into();
+        let lines = texts(&rows(View::Projects, &snap, &ui, None));
+        assert!(!lines.iter().any(|l| l.contains('█')));
+    }
+
+    #[test]
     fn a_workspace_without_tiers_is_listed_whole() {
         let mut snap = snapshot();
         snap.has_tiers = false;
@@ -2346,7 +2362,9 @@ pub(super) mod tests {
         assert!(at(&lines, "Not in org") < at(&lines, "▾ Active  1"));
         // A workspace in step says nothing above its projects.
         let calm = texts(&rows(View::Projects, &snapshot(), &ui, None));
-        assert_eq!(calm[0], "▾ Active  1");
+        // Only the tier bars, then the projects.
+        assert!(calm[0].contains("active") && calm[0].contains('█'));
+        assert!(calm.iter().any(|l| l == "▾ Active  1"));
     }
 
     #[test]
