@@ -377,9 +377,7 @@ publish: check-versions
 .PHONY: publish-dry
 publish-dry:
 	@echo "$(CYAN)🧪 Dry run: Testing package publishing...$(NC)"
-	@echo "$(YELLOW)Testing metarepo-core...$(NC)"
-	@echo "$(YELLOW)Testing metarepo-plugin-sdk...$(NC)"
-	@echo "$(YELLOW)Testing metarepo (main with built-in plugins)...$(NC)"
+	@echo "$(YELLOW)Dry run: workspace publish (metarepo-core, metarepo-plugin-sdk, metarepo)...$(NC)"
 	@cargo publish --dry-run --workspace --no-verify
 	@echo "$(GREEN)✅ All packages passed dry run$(NC)"
 
