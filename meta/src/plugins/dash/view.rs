@@ -813,13 +813,12 @@ fn project_row(out: &mut Out, project: &Project) {
         ProjectState::NoWorktree => cells.push(("  no main worktree".to_string(), Tone::Bad)),
     }
     // With any activity charted, pad the name so the 12-week cells line up.
-    let top = snapshot
+    // Each project shades against its own busiest week.
+    if snapshot
         .projects
         .iter()
-        .flat_map(|p| p.weekly.iter().copied())
-        .max()
-        .unwrap_or(0);
-    if top > 0 {
+        .any(|p| p.weekly.iter().any(|&n| n > 0))
+    {
         let width = snapshot
             .projects
             .iter()
@@ -827,7 +826,8 @@ fn project_row(out: &mut Out, project: &Project) {
             .max()
             .unwrap_or(0);
         cells[0].0 = format!("{:<width$}", project.name);
-        let heat = charts::heat_row(&project.weekly, top);
+        let top = project.weekly.iter().copied().max().unwrap_or(0);
+        let heat = charts::heat_row(&project.weekly, top.max(charts::MIN_TOP));
         cells.insert(1, (format!("  {heat}"), Tone::Accent));
     }
     let flying = snapshot
@@ -2041,6 +2041,20 @@ pub(super) mod tests {
         assert!(!texts(&rows(View::Projects, &quiet, &ui, None))
             .iter()
             .any(|l| l.contains("····")));
+    }
+
+    #[test]
+    fn each_project_shades_against_its_own_busiest_week() {
+        let (mut snap, mut ui) = (snapshot(), Ui::default());
+        ui.toggled.insert("projects:dormant".into());
+        snap.projects[0].weekly = vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 40];
+        snap.projects[1].weekly = vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 4];
+        snap.projects[2].weekly = vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let lines = texts(&rows(View::Projects, &snap, &ui, None));
+        // Busy and modest projects both reach the top shade; one commit stays light.
+        assert_eq!(lines.iter().filter(|l| l.contains("░█")).count(), 1);
+        assert_eq!(lines.iter().filter(|l| l.contains("▒█")).count(), 1);
+        assert!(lines.iter().any(|l| l.contains("···········░")));
     }
 
     #[test]

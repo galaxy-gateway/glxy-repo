@@ -6,6 +6,9 @@ use super::view::{bar, spark};
 
 /// Weeks of history the activity charts cover.
 pub const WEEKS: usize = 12;
+/// The least a project's busiest week can scale to, so one commit in a quiet
+/// project does not fill a whole cell.
+pub const MIN_TOP: u64 = 4;
 
 /// Commit timestamps as per-week counts, oldest week first, the last bucket
 /// being the week ending at `now`.
@@ -43,17 +46,27 @@ pub fn tier_bars(counts: &[(String, usize)]) -> Vec<String> {
         .collect()
 }
 
-/// A project's non-default worktrees: `feat/x ▇  fix/y ▃●`, bar height the
-/// commits not pushed and `●` marking a dirty tree. Empty when there are none.
+/// A project's non-default worktrees: `feat/x █  fix/y ▅●  docs`. A bar shows
+/// the unpushed commits (scaled to the tallest here), nothing when there are
+/// none, and `●` marks a dirty tree. Empty when there are no worktrees.
 pub fn worktree_strip(items: &[&Item]) -> String {
     let own: Vec<&&Item> = items
         .iter()
         .filter(|i| !i.is_default && !i.path.is_empty())
         .collect();
-    let heights = spark(&own.iter().map(|i| i.unpushed as f64).collect::<Vec<_>>());
+    let heights: Vec<char> = spark(&own.iter().map(|i| i.unpushed as f64).collect::<Vec<_>>())
+        .chars()
+        .collect();
     own.iter()
-        .zip(heights.chars())
-        .map(|(i, h)| format!("{} {h}{}", i.branch, if i.dirty > 0 { "●" } else { "" }))
+        .zip(heights)
+        .map(|(i, h)| {
+            let bar = if i.unpushed > 0 {
+                format!(" {h}")
+            } else {
+                String::new()
+            };
+            format!("{}{bar}{}", i.branch, if i.dirty > 0 { "●" } else { "" })
+        })
         .collect::<Vec<_>>()
         .join("  ")
 }
@@ -111,5 +124,11 @@ mod tests {
         );
         assert_eq!(worktree_strip(&[&a, &b, &c]), "feat/x █  fix/y ▅●");
         assert_eq!(worktree_strip(&[&a]), "");
+    }
+
+    #[test]
+    fn clean_worktrees_show_no_bar() {
+        let (a, b) = (tree("docs", 0, 0), tree("wip", 0, 2));
+        assert_eq!(worktree_strip(&[&a, &b]), "docs  wip●");
     }
 }
