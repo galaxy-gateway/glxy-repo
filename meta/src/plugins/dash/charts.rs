@@ -1,5 +1,5 @@
-//! Text charts for repos and worktrees: weekly activity, worktree strips,
-//! tier bars and the activity heatmap. Pure functions over scanned data.
+//! Text charts for repos and worktrees: weekly activity cells, worktree
+//! strips and tier bars. Pure functions over scanned data.
 
 use super::scan::Item;
 use super::view::{bar, spark};
@@ -18,14 +18,6 @@ pub fn weekly_buckets(stamps: &[u64], now: u64) -> Vec<u64> {
         }
     }
     weeks
-}
-
-/// The activity sparkline, or empty when the project was quiet throughout.
-pub fn activity(weekly: &[u64]) -> String {
-    if weekly.iter().all(|&n| n == 0) {
-        return String::new();
-    }
-    spark(&weekly.iter().map(|&n| n as f64).collect::<Vec<_>>())
 }
 
 /// One heatmap cell: a dot for none, then four shades up to `top`.
@@ -96,12 +88,6 @@ mod tests {
         assert_eq!(weeks.len(), WEEKS);
         assert_eq!((weeks[WEEKS - 1], weeks[WEEKS - 2]), (2, 1));
         assert_eq!(weeks.iter().sum::<u64>(), 3);
-    }
-
-    #[test]
-    fn quiet_project_has_no_sparkline() {
-        assert_eq!(activity(&[0; WEEKS]), "");
-        assert_eq!(activity(&[0, 4]), "▁█");
     }
 
     #[test]

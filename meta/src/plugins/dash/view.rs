@@ -183,7 +183,6 @@ impl Ui {
     /// idle worktrees, and what a project's cost breaks down into.
     fn starts_folded(key: &str) -> bool {
         key == "projects:dormant"
-            || key == "projects:activity"
             || key == "board:idle"
             || key.starts_with("cost:")
             || (key.starts_with("issues:") && key != "issues:@urgent")
@@ -813,12 +812,14 @@ fn project_row(out: &mut Out, project: &Project) {
         ProjectState::NotGit => cells.push(("  not a git repo".to_string(), Tone::Bad)),
         ProjectState::NoWorktree => cells.push(("  no main worktree".to_string(), Tone::Bad)),
     }
-    // With any activity charted, pad the name so the sparklines line up.
-    if snapshot
+    // With any activity charted, pad the name so the 12-week cells line up.
+    let top = snapshot
         .projects
         .iter()
-        .any(|p| p.weekly.iter().any(|&n| n > 0))
-    {
+        .flat_map(|p| p.weekly.iter().copied())
+        .max()
+        .unwrap_or(0);
+    if top > 0 {
         let width = snapshot
             .projects
             .iter()
@@ -826,13 +827,8 @@ fn project_row(out: &mut Out, project: &Project) {
             .max()
             .unwrap_or(0);
         cells[0].0 = format!("{:<width$}", project.name);
-        let spark = charts::activity(&project.weekly);
-        let spark = if spark.is_empty() {
-            " ".repeat(charts::WEEKS)
-        } else {
-            spark
-        };
-        cells.insert(1, (format!("  {spark}"), Tone::Accent));
+        let heat = charts::heat_row(&project.weekly, top);
+        cells.insert(1, (format!("  {heat}"), Tone::Accent));
     }
     let flying = snapshot
         .board
@@ -1027,7 +1023,7 @@ fn projects(out: &mut Out) {
     let snapshot = out.snapshot;
     let mut list: Vec<&Project> = snapshot.projects.iter().collect();
     list.sort_by_key(|project| project.name.to_lowercase());
-    chart_section(out, &list);
+    tier_summary(out);
     if !snapshot.has_tiers {
         for project in &list {
             project_row(out, project);
@@ -1055,43 +1051,18 @@ fn projects(out: &mut Out) {
     }
 }
 
-/// Charts above the project list: tier bars, then the activity heatmap. A
-/// filter hides them, since workspace totals do not describe a few rows.
-fn chart_section(out: &mut Out, list: &[&Project]) {
+/// The tier bars above the project list. A filter hides them, since
+/// workspace totals do not describe a few matching rows.
+fn tier_summary(out: &mut Out) {
     let snapshot = out.snapshot;
-    if !out.ui.filter.trim().is_empty() {
+    if !snapshot.has_tiers || !out.ui.filter.trim().is_empty() {
         return;
     }
-    if snapshot.has_tiers {
-        if !out.rows.is_empty() {
-            out.gap();
-        }
-        for line in charts::tier_bars(&tier_counts(snapshot)) {
-            out.note(1, vec![(line, Tone::Dim)]);
-        }
-    }
-    let top = list
-        .iter()
-        .flat_map(|p| p.weekly.iter().copied())
-        .max()
-        .unwrap_or(0);
-    if top > 0 {
+    if !out.rows.is_empty() {
         out.gap();
-        let weeks = format!("{} weeks", charts::WEEKS);
-        if out.heading(0, "projects:activity", "Activity", Tone::Title, &weeks) {
-            let width = list.iter().map(|p| p.name.len()).max().unwrap_or(0);
-            for project in list {
-                let cells = vec![(
-                    format!(
-                        "{:<width$}  {}",
-                        project.name,
-                        charts::heat_row(&project.weekly, top)
-                    ),
-                    Tone::Accent,
-                )];
-                out.note(1, cells);
-            }
-        }
+    }
+    for line in charts::tier_bars(&tier_counts(snapshot)) {
+        out.note(1, vec![(line, Tone::Dim)]);
     }
 }
 
@@ -2057,6 +2028,19 @@ pub(super) mod tests {
         ui.filter = "claw".into();
         let lines = texts(&rows(View::Projects, &snap, &ui, None));
         assert!(!lines.iter().any(|l| l.contains('█')));
+    }
+
+    #[test]
+    fn a_project_row_carries_its_weekly_cells() {
+        let (mut snap, ui) = (snapshot(), Ui::default());
+        snap.projects[0].weekly = vec![0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4];
+        let lines = texts(&rows(View::Projects, &snap, &ui, None));
+        assert!(lines.iter().any(|l| l.contains("········░▒▓█")));
+        // A workspace with no commits in twelve weeks gets no cells at all.
+        let (quiet, ui) = (snapshot(), Ui::default());
+        assert!(!texts(&rows(View::Projects, &quiet, &ui, None))
+            .iter()
+            .any(|l| l.contains("····")));
     }
 
     #[test]
