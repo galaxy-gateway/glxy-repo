@@ -7,6 +7,7 @@ use jiff::{Timestamp, ToSpan};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
+use super::charts;
 use super::start::Wanted;
 use super::workspaces::Workspace;
 use super::{Ci, Issue, Item, Move, Project, ProjectState, Section, Session, Snapshot, Tier};
@@ -811,6 +812,24 @@ fn project_row(out: &mut Out, project: &Project) {
         ProjectState::NotGit => cells.push(("  not a git repo".to_string(), Tone::Bad)),
         ProjectState::NoWorktree => cells.push(("  no main worktree".to_string(), Tone::Bad)),
     }
+    // With any activity charted, pad the name so the 12-week cells line up.
+    // Each project shades against its own busiest week.
+    if snapshot
+        .projects
+        .iter()
+        .any(|p| p.weekly.iter().any(|&n| n > 0))
+    {
+        let width = snapshot
+            .projects
+            .iter()
+            .map(|p| p.name.chars().count())
+            .max()
+            .unwrap_or(0);
+        cells[0].0 = format!("{:<width$}", project.name);
+        let top = project.weekly.iter().copied().max().unwrap_or(0);
+        let heat = charts::heat_row(&project.weekly, top.max(charts::MIN_TOP));
+        cells.insert(1, (format!("  {heat}"), Tone::Accent));
+    }
     let flying = snapshot
         .board
         .iter()
@@ -826,6 +845,15 @@ fn project_row(out: &mut Out, project: &Project) {
         .count();
     if failing > 0 {
         cells.push((format!(" · {failing} failing"), Tone::Bad));
+    }
+    let own: Vec<&Item> = snapshot
+        .board
+        .iter()
+        .filter(|i| i.project == project.name)
+        .collect();
+    let strip = charts::worktree_strip(&own);
+    if !strip.is_empty() {
+        cells.push((format!("  {strip}"), Tone::Dim));
     }
     let open = snapshot
         .issues
@@ -972,13 +1000,32 @@ fn upkeep(out: &mut Out) {
     }
 }
 
+/// Projects per tier, in tier order, empty tiers left out.
+pub(super) fn tier_counts(snapshot: &Snapshot) -> Vec<(String, usize)> {
+    Tier::ALL
+        .into_iter()
+        .map(|t| {
+            (
+                t.as_str().to_string(),
+                snapshot
+                    .projects
+                    .iter()
+                    .filter(|p| p.tier == Some(t))
+                    .count(),
+            )
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
 fn projects(out: &mut Out) {
     upkeep(out);
     let snapshot = out.snapshot;
     let mut list: Vec<&Project> = snapshot.projects.iter().collect();
     list.sort_by_key(|project| project.name.to_lowercase());
+    tier_summary(out);
     if !snapshot.has_tiers {
-        for project in list {
+        for project in &list {
             project_row(out, project);
         }
         return;
@@ -1001,6 +1048,21 @@ fn projects(out: &mut Out) {
                 project_row(out, project);
             }
         }
+    }
+}
+
+/// The tier bars above the project list. A filter hides them, since
+/// workspace totals do not describe a few matching rows.
+fn tier_summary(out: &mut Out) {
+    let snapshot = out.snapshot;
+    if !snapshot.has_tiers || !out.ui.filter.trim().is_empty() {
+        return;
+    }
+    if !out.rows.is_empty() {
+        out.gap();
+    }
+    for line in charts::tier_bars(&tier_counts(snapshot)) {
+        out.note(1, vec![(line, Tone::Dim)]);
     }
 }
 
@@ -1317,7 +1379,7 @@ fn now(out: &mut Out) {
 }
 
 /// Values as one row of block characters, the tallest filling the cell.
-fn spark(values: &[f64]) -> String {
+pub(super) fn spark(values: &[f64]) -> String {
     let top = values.iter().copied().fold(0.0, f64::max);
     values
         .iter()
@@ -1332,7 +1394,7 @@ fn spark(values: &[f64]) -> String {
         .collect()
 }
 
-fn bar(share: f64) -> String {
+pub(super) fn bar(share: f64) -> String {
     let eighths = (share.clamp(0.0, 1.0) * 64.0).round() as usize;
     if eighths == 0 {
         return "▏".to_string();
@@ -1776,6 +1838,7 @@ pub(super) mod tests {
             slug: Some(format!("org/{name}")),
             changes: Vec::new(),
             recent: Vec::new(),
+            weekly: vec![0; 12],
         }
     }
 
@@ -1954,6 +2017,44 @@ pub(super) mod tests {
         assert!(texts(&rows(View::Projects, &snap, &ui, None))
             .iter()
             .any(|l| l.contains("mind")));
+    }
+
+    #[test]
+    fn tier_bars_lead_the_projects_and_a_filter_hides_them() {
+        let (snap, mut ui) = (snapshot(), Ui::default());
+        let lines = texts(&rows(View::Projects, &snap, &ui, None));
+        assert!(lines[0].trim_start().starts_with("active") && lines[0].ends_with(" 1"));
+        assert!(at(&lines, "▾ Active  1") > 2);
+        ui.filter = "claw".into();
+        let lines = texts(&rows(View::Projects, &snap, &ui, None));
+        assert!(!lines.iter().any(|l| l.contains('█')));
+    }
+
+    #[test]
+    fn a_project_row_carries_its_weekly_cells() {
+        let (mut snap, ui) = (snapshot(), Ui::default());
+        snap.projects[0].weekly = vec![0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4];
+        let lines = texts(&rows(View::Projects, &snap, &ui, None));
+        assert!(lines.iter().any(|l| l.contains("········░▒▓█")));
+        // A workspace with no commits in twelve weeks gets no cells at all.
+        let (quiet, ui) = (snapshot(), Ui::default());
+        assert!(!texts(&rows(View::Projects, &quiet, &ui, None))
+            .iter()
+            .any(|l| l.contains("····")));
+    }
+
+    #[test]
+    fn each_project_shades_against_its_own_busiest_week() {
+        let (mut snap, mut ui) = (snapshot(), Ui::default());
+        ui.toggled.insert("projects:dormant".into());
+        snap.projects[0].weekly = vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 40];
+        snap.projects[1].weekly = vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 4];
+        snap.projects[2].weekly = vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let lines = texts(&rows(View::Projects, &snap, &ui, None));
+        // Busy and modest projects both reach the top shade; one commit stays light.
+        assert_eq!(lines.iter().filter(|l| l.contains("░█")).count(), 1);
+        assert_eq!(lines.iter().filter(|l| l.contains("▒█")).count(), 1);
+        assert!(lines.iter().any(|l| l.contains("···········░")));
     }
 
     #[test]
@@ -2259,7 +2360,9 @@ pub(super) mod tests {
         assert!(at(&lines, "Not in org") < at(&lines, "▾ Active  1"));
         // A workspace in step says nothing above its projects.
         let calm = texts(&rows(View::Projects, &snapshot(), &ui, None));
-        assert_eq!(calm[0], "▾ Active  1");
+        // Only the tier bars, then the projects.
+        assert!(calm[0].contains("active") && calm[0].contains('█'));
+        assert!(calm.iter().any(|l| l == "▾ Active  1"));
     }
 
     #[test]

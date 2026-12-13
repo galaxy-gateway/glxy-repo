@@ -112,6 +112,8 @@ pub struct Project {
     pub changes: Vec<String>,
     /// The last few commits on the main worktree's branch: short id and subject.
     pub recent: Vec<String>,
+    /// Commits per week on any branch, oldest first, for the last twelve weeks.
+    pub weekly: Vec<u64>,
 }
 
 /// GitHub's summary of a pull request's checks.
@@ -227,6 +229,7 @@ pub fn scan_project(
         slug: url.and_then(github_slug),
         changes: Vec::new(),
         recent: Vec::new(),
+        weekly: vec![0; super::charts::WEEKS],
     };
     if !dir.exists() {
         project.state = ProjectState::Missing;
@@ -261,6 +264,10 @@ pub fn scan_project(
         .and_then(|out| out.trim().parse::<u64>().ok())
         .unwrap_or(now);
     project.quiet_days = now.saturating_sub(last) / 86_400;
+    let stamps: Vec<u64> = git(&dir, &["log", "--all", "--since=12.weeks", "--format=%ct"])
+        .map(|out| out.lines().filter_map(|l| l.trim().parse().ok()).collect())
+        .unwrap_or_default();
+    project.weekly = super::charts::weekly_buckets(&stamps, now);
     project.remote_branches = git(
         &dir,
         &[

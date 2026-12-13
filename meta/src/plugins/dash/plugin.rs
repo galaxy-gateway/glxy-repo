@@ -158,6 +158,11 @@ fn plural(n: usize, one: &str) -> String {
 /// The snapshot as a few plain lines: projects by tier, then the totals.
 pub fn summary(snapshot: &Snapshot) -> String {
     let mut out = format!("{}\n", snapshot.root);
+    if snapshot.has_tiers {
+        for line in super::charts::tier_bars(&super::view::tier_counts(snapshot)) {
+            out.push_str(&format!("{line}\n"));
+        }
+    }
     let width = snapshot
         .projects
         .iter()

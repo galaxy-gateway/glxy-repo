@@ -2069,11 +2069,18 @@ mod tests {
         app.on_mouse(click(12, 0));
         assert_eq!(app.view, View::Projects);
         screen(&mut app, 120, 30);
-        // Row 2 of the screen is the first project; a click selects it.
-        app.on_mouse(click(5, 2));
+        // The Active heading follows the tier bars; row 0 is the tab bar.
+        let heading = app
+            .rows
+            .iter()
+            .position(|r| r.text() == "▾ Active  1")
+            .unwrap() as u16
+            + 1;
+        // The row below it is the first project; a click selects it.
+        app.on_mouse(click(5, heading + 1));
         assert!(app.selected().unwrap().text().starts_with("claw"));
         // A click on a heading closes it at once.
-        app.on_mouse(click(5, 1));
+        app.on_mouse(click(5, heading));
         assert_eq!(app.selected().unwrap().text(), "▸ Active  1");
         app.on_mouse(MouseEvent {
             kind: MouseEventKind::ScrollDown,
