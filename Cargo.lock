@@ -828,7 +828,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "metarepo"
-version = "0.86.0"
+version = "0.87.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "metarepo-core"
-version = "0.86.0"
+version = "0.87.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "metarepo-plugin-mcp"
-version = "0.86.0"
+version = "0.87.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "metarepo-plugin-rules"
-version = "0.86.0"
+version = "0.87.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "metarepo-plugin-sdk"
-version = "0.86.0"
+version = "0.87.0"
 dependencies = [
  "anyhow",
  "metarepo-core",
