@@ -19,8 +19,8 @@
     "fuzz": "local"
   },
   "plugins": {
-    "rules": "0.86.0",
-    "mcp": "0.86.0"
+    "rules": "0.87.0",
+    "mcp": "0.87.0"
   },
   "modules": {},
   "nested": null,
