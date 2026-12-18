@@ -1,5 +1,9 @@
 # meta
 
+<p align="center">
+  <img src="assets/logo.jpg" alt="glxy-repo" width="280">
+</p>
+
 **One workspace for all your git repos.** A fast Rust CLI that lets you treat a folder full of independent repositories as a single thing, without merging them into a monorepo.
 
 [![crates.io](https://img.shields.io/crates/v/metarepo.svg)](https://crates.io/crates/metarepo)
