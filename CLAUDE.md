@@ -1,3 +1,7 @@
+## Issue coordination
+
+Follow the issue coordination rules in [AGENTS.md](AGENTS.md).
+
 ## Git / Commits
 
 - After completing a task or coherent phase of work, **stage and commit automatically** without waiting for the user to say commit. Do not only paste a suggested message and stop.
