@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(git)* clones can use HTTPS instead of SSH. `--https` on `meta git clone`, `update` and `sync` turns SSH URLs into HTTPS ones, `--ssh` keeps SSH and never falls back, and the same choice can be made with `METAREPO_GIT_PROTOCOL` or `git.protocol` in `.metarepo`. By default, a clone whose SSH connection or authentication to github.com, gitlab.com, bitbucket.org, codeberg.org or git.sr.ht fails is retried once over HTTPS and says so. Setup and troubleshooting are in `docs/CLONING.md` (#238)
 - *(git)* SSH clones offer ssh-agent first, then the `IdentityFile` keys `~/.ssh/config` lists for the host, then the default key names, and they dial the `HostName`, `Port` and `User` the config gives an alias, so `github-work:` aliases and `ssh.github.com:443` setups work. A failed SSH login lists every identity offered and why each was skipped or rejected (#237)
 
+### Changed
+
+- *(release)* `make publish-dry` runs one workspace `cargo publish --dry-run --workspace --no-verify`, so sibling crates resolve locally instead of from the crates.io index. `metarepo-plugin-mcp` and `metarepo-plugin-rules` set `publish = false` and are not packaged
+
 ### Fixed
 
 - *(git)* clones honor `url.<base>.insteadOf` and credential helpers. An SSH URL that git config rewrites to HTTPS used to fail on private repositories with a misleading SSH error, because credentials were only ever looked for as SSH keys, and HTTPS URLs had no credentials at all. HTTPS credentials now come from `git credential fill`, so `gh auth git-credential`, `osxkeychain`, `manager` and the rest work, and `origin` keeps the URL as written, like `git clone`, so `pushInsteadOf` applies on push. `meta project update` fetches the same way (#236)

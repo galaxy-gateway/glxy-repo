@@ -9,6 +9,8 @@ repository = "https://github.com/galaxy-gateway/glxy-repo"
 homepage = "https://github.com/galaxy-gateway/glxy-repo"
 keywords = ["metarepo", "mcp", "plugin", "meta", "monorepo"]
 categories = ["development-tools", "command-line-utilities"]
+# Not published. A workspace cargo publish must not upload this plugin.
+publish = false
 
 [dependencies]
 metarepo-core = { version = "0.87.0", path = "../../meta-core" }

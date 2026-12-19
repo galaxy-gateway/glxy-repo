@@ -42,7 +42,7 @@ help:
 	@echo "  $(GREEN)make install-hooks$(NC) - Install git pre-commit hooks"
 	@echo ""
 	@echo "$(YELLOW)Publishing:$(NC)"
-	@echo "  $(GREEN)make publish-dry$(NC) - Dry run all package publishing"
+	@echo "  $(GREEN)make publish-dry$(NC) - Dry run crates.io publishing (workspace)"
 	@echo "  $(GREEN)make publish-all$(NC) - Publish all packages to crates.io"
 	@echo "  $(GREEN)make publish-core$(NC) - Publish metarepo-core only"
 	@echo "  $(GREEN)make publish-sdk$(NC) - Publish metarepo-plugin-sdk only"
@@ -367,20 +367,18 @@ publish: check-versions
 		echo "$(YELLOW)metarepo $$META_VERSION already published$(NC)"; \
 	fi
 
-# Dry run for all packages
+# Dry run the crates published to crates.io.
+# One workspace publish resolves sibling deps locally, so metarepo-plugin-sdk
+# can package against this tree's metarepo-core before that version is on
+# crates.io. A per-crate dry run looks the same dep up in the index and fails.
+# Plugin crates set publish = false and are not packaged.
+# --no-verify skips the registry rebuild; compile correctness is covered by
+# make test against the path deps.
 .PHONY: publish-dry
 publish-dry:
 	@echo "$(CYAN)🧪 Dry run: Testing package publishing...$(NC)"
-	@# --no-verify: these crates depend on each other at the new version, which
-	@# is not on crates.io until `make publish` runs in order. The verify step
-	@# would resolve those deps from the registry and fail spuriously. Compile
-	@# correctness is already covered by `make test` against the path deps.
-	@echo "$(YELLOW)Testing metarepo-core...$(NC)"
-	@cd meta-core && cargo publish --dry-run --no-verify
-	@echo "$(YELLOW)Testing metarepo-plugin-sdk...$(NC)"
-	@cd metarepo-plugin-sdk && cargo publish --dry-run --no-verify
-	@echo "$(YELLOW)Testing metarepo (main with built-in plugins)...$(NC)"
-	@cd meta && cargo publish --dry-run --no-verify
+	@echo "$(YELLOW)Dry run: workspace publish (metarepo-core, metarepo-plugin-sdk, metarepo)...$(NC)"
+	@cargo publish --dry-run --workspace --no-verify
 	@echo "$(GREEN)✅ All packages passed dry run$(NC)"
 
 # Publish all packages in dependency order (with error handling)
