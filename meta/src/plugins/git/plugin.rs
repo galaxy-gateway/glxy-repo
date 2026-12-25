@@ -170,14 +170,16 @@ impl GitPlugin {
             ))
             .command(pull_args(
                 command("sync")
-                    .about("Clone missing repositories, then pull all of them")
+                    .about("Pull the meta repo, clone missing repositories, pull the rest")
                     .help_description(
                         "Bring the whole workspace up to date in one step.\n\
                          \n\
-                         Runs meta git update (clone every tracked project missing on\n\
-                         disk) and then meta git pull across the rest, with one results\n\
-                         table at the end. Freshly cloned repositories show as cloned\n\
-                         and are not pulled again. Accepts the same flags as pull.\n\
+                         Pulls the meta repository first and rereads its config, so\n\
+                         projects added upstream are included. Then clones every\n\
+                         tracked project missing on disk and pulls the rest, with one\n\
+                         results table at the end. Freshly cloned repositories show as\n\
+                         cloned and are not pulled again. Accepts the same flags as\n\
+                         pull.\n\
                          \n\
                          Examples:\n\
                          \n\
@@ -627,6 +629,13 @@ fn pull_main(config: &RuntimeConfig) -> Result<Vec<SummaryRow>> {
     } else {
         run_projects("git", &["pull"], targets, false, false, false, false)?
     };
+    // Said here too: the summary table is not printed for a single row.
+    for row in &skip_rows {
+        println!(
+            "⚠️  {} not pulled ({}); using the local config",
+            row.name, row.detail
+        );
+    }
     rows.extend(skip_rows);
     Ok(rows)
 }
