@@ -170,18 +170,20 @@ impl GitPlugin {
             ))
             .command(pull_args(
                 command("sync")
-                    .about("Clone missing repositories, then pull all of them")
+                    .about("Pull the meta repo, clone missing repositories, pull the rest")
                     .help_description(
                         "Bring the whole workspace up to date in one step.\n\
                          \n\
-                         Runs meta git update (clone every tracked project missing on\n\
-                         disk) and then meta git pull across the rest, with one results\n\
-                         table at the end. Freshly cloned repositories show as cloned\n\
-                         and are not pulled again. Accepts the same flags as pull.\n\
+                         Pulls the meta repository first and rereads its config, so\n\
+                         projects added upstream are included. Then clones every\n\
+                         tracked project missing on disk and pulls the rest, with one\n\
+                         results table at the end. Freshly cloned repositories show as\n\
+                         cloned and are not pulled again. Accepts the same flags as\n\
+                         pull.\n\
                          \n\
                          Examples:\n\
                          \n\
-                           meta git sync                  clone missing, pull the rest\n\
+                           meta git sync                  pull the meta repo, clone missing, pull the rest\n\
                            meta git sync --skip-main      leave the main repo alone\n\
                            meta git sync --exclude vendor  skip matching projects when pulling",
                     )
@@ -588,20 +590,97 @@ fn handle_update(matches: &ArgMatches, _config: &RuntimeConfig) -> Result<()> {
     Ok(())
 }
 
-/// Handler for the sync command: clone what is missing, pull the rest.
+/// Handler for the sync command: pull the meta repository, then clone what its
+/// config lists as missing and pull the rest.
 fn handle_sync(matches: &ArgMatches, config: &RuntimeConfig) -> Result<()> {
     apply_protocol_flags(matches)?;
-    let mut rows = clone_missing_repos()?;
+    let mut rows = Vec::new();
+    if !matches.get_flag("skip-main") {
+        rows = pull_main(config)?;
+    }
+    let config = reload_config(config)?;
+    let cloned_rows = clone_missing_repos()?;
     // Fresh clones are already current, so they are not pulled again.
-    let cloned: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
-    rows.extend(pull_rows(matches, config, &cloned)?);
+    let cloned: Vec<String> = cloned_rows.iter().map(|r| r.name.clone()).collect();
+    rows.extend(cloned_rows);
+    rows.extend(pull_rows(matches, &config, &cloned, false)?);
     print_summary(&rows);
     Ok(())
 }
 
+/// Pull the meta repository on its own, ahead of everything its config lists.
+fn pull_main(config: &RuntimeConfig) -> Result<Vec<SummaryRow>> {
+    let base_path = config
+        .meta_root()
+        .ok_or_else(|| anyhow::anyhow!("No .meta file found. Run 'meta init' first."))?;
+    let (targets, skip_rows) =
+        match classify_fanout_target(main_project(&base_path), true, true, true) {
+            PullTarget::Pull(project) => (vec![project], Vec::new()),
+            PullTarget::Skip(name) => (Vec::new(), skip_rows(vec![name], Vec::new())),
+            PullTarget::NoUpstream(name) => (Vec::new(), skip_rows(Vec::new(), vec![name])),
+            PullTarget::Bare {
+                targets,
+                skipped,
+                no_upstream,
+            } => (targets, skip_rows(skipped, no_upstream)),
+        };
+    let mut rows = if targets.is_empty() {
+        Vec::new()
+    } else {
+        run_projects("git", &["pull"], targets, false, false, false, false)?
+    };
+    // Said here too: the summary table is not printed for a single row.
+    for row in &skip_rows {
+        println!(
+            "⚠️  {} not pulled ({}); using the local config",
+            row.name, row.detail
+        );
+    }
+    rows.extend(skip_rows);
+    Ok(rows)
+}
+
+/// The runtime config with the workspace config reread from disk.
+fn reload_config(config: &RuntimeConfig) -> Result<RuntimeConfig> {
+    let meta_config = match &config.meta_file_path {
+        Some(path) => MetaConfig::load_from_file(path)?,
+        None => config.meta_config.clone(),
+    };
+    Ok(RuntimeConfig {
+        meta_config,
+        working_dir: config.working_dir.clone(),
+        meta_file_path: config.meta_file_path.clone(),
+        experimental: config.experimental,
+        non_interactive: config.non_interactive,
+        scope_workspace: config.scope_workspace,
+        settings_catalog: config.settings_catalog.clone(),
+    })
+}
+
+fn main_project(base_path: &Path) -> ProjectInfo {
+    let name = base_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| format!("{} (main)", n))
+        .unwrap_or_else(|| "main repository".to_string());
+    ProjectInfo::new(name, base_path.to_path_buf(), "local".to_string())
+}
+
+fn skip_rows(dirty: Vec<String>, no_upstream: Vec<String>) -> Vec<SummaryRow> {
+    dirty
+        .into_iter()
+        .map(|n| SummaryRow::new(n, Outcome::Skipped, "uncommitted changes"))
+        .chain(
+            no_upstream
+                .into_iter()
+                .map(|n| SummaryRow::new(n, Outcome::Skipped, "no upstream tracking branch")),
+        )
+        .collect()
+}
+
 /// Handler for the pull command
 fn handle_pull(matches: &ArgMatches, config: &RuntimeConfig) -> Result<()> {
-    print_summary(&pull_rows(matches, config, &[])?);
+    print_summary(&pull_rows(matches, config, &[], true)?);
     Ok(())
 }
 
@@ -611,6 +690,7 @@ fn pull_rows(
     matches: &ArgMatches,
     config: &RuntimeConfig,
     exclude: &[String],
+    include_main: bool,
 ) -> Result<Vec<SummaryRow>> {
     let shallow = matches.get_flag("shallow");
     let parallel = fanout_parallel(matches);
@@ -622,6 +702,7 @@ fn pull_rows(
             require_clean: true,
             require_upstream: true,
             track_depth: true,
+            include_main,
         },
     )?;
     let (targets, depths): (Vec<_>, Vec<_>) = targets
@@ -680,6 +761,7 @@ fn handle_push(matches: &ArgMatches, config: &RuntimeConfig) -> Result<()> {
             require_clean: false,
             require_upstream: true,
             track_depth: false,
+            include_main: true,
         },
     )?;
     let mut rows = run_projects("git", &["push"], targets, false, parallel, false, false)?;
@@ -700,6 +782,7 @@ fn handle_fetch(matches: &ArgMatches, config: &RuntimeConfig) -> Result<()> {
             require_clean: false,
             require_upstream: false,
             track_depth: false,
+            include_main: true,
         },
     )?;
     let mut rows = run_projects("git", &["fetch"], targets, false, parallel, false, false)?;
@@ -723,6 +806,7 @@ fn handle_checkout(matches: &ArgMatches, config: &RuntimeConfig) -> Result<()> {
             require_clean: true,
             require_upstream: false,
             track_depth: false,
+            include_main: true,
         },
     )?;
 
@@ -748,6 +832,8 @@ struct FanoutPolicy {
     require_upstream: bool,
     /// Attach each project's stored shallow depth (for pull --shallow).
     track_depth: bool,
+    /// Consider the meta repository itself (still subject to --skip-main).
+    include_main: bool,
 }
 
 fn fanout_parallel(matches: &ArgMatches) -> bool {
@@ -784,7 +870,7 @@ fn resolve_fanout_targets(
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
     let full_scope = scope.len() == config.meta_config.projects.len();
-    let skip_main = matches.get_flag("skip-main") || !full_scope;
+    let skip_main = !policy.include_main || matches.get_flag("skip-main") || !full_scope;
 
     let mut iterator = ProjectIterator::new(&config.meta_config, &base_path)
         .with_scope(&scope)
@@ -813,18 +899,7 @@ fn resolve_fanout_targets(
         .collect();
 
     if !skip_main {
-        let main_name = base_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| format!("{} (main)", n))
-            .unwrap_or_else(|| "main repository".to_string());
-        candidates.insert(
-            0,
-            (
-                ProjectInfo::new(main_name, base_path.to_path_buf(), "local".to_string()),
-                None,
-            ),
-        );
+        candidates.insert(0, (main_project(&base_path), None));
     }
 
     let workers = parallelism();
@@ -868,15 +943,7 @@ fn resolve_fanout_targets(
             no_upstream.len()
         );
     }
-    let skip_rows: Vec<SummaryRow> = skipped
-        .into_iter()
-        .map(|n| SummaryRow::new(n, Outcome::Skipped, "uncommitted changes"))
-        .chain(
-            no_upstream
-                .into_iter()
-                .map(|n| SummaryRow::new(n, Outcome::Skipped, "no upstream tracking branch")),
-        )
-        .collect();
+    let skip_rows = skip_rows(skipped, no_upstream);
 
     let depths: Vec<Option<i32>> = targets.iter().map(|(_, d)| *d).collect();
     let projects: Vec<ProjectInfo> = targets.into_iter().map(|(p, _)| p).collect();
