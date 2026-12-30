@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- *(dash)* the workspace's own repository is asked about too: its open issues appear in Issues and its pull requests on the Board, under the root folder's name. It is not a project, so it has no tier and Enter on one of its issues does not start a worktree (#230)
+
 ## [0.87.0] - 2026-12-14
 
 ### Added
