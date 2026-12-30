@@ -85,7 +85,7 @@ install: build
 	@# The loader only looks for external plugins in ~/.cargo/bin, and rejects a version that differs from the pin.
 	@for p in plugins/metarepo-plugin-*; do \
 		echo "$(CYAN)📦 Installing $$(basename $$p) to ~/.cargo/bin...$(NC)"; \
-		$(CARGO) install --quiet --path $$p || exit 1; \
+		$(CARGO) install --quiet --locked --root $(HOME)/.cargo --path $$p || exit 1; \
 	done
 	@echo "$(GREEN)Installation complete!$(NC)"
 	@echo "$(CYAN)You can now run:$(NC) $(GREEN)$(BINARY_NAME) --help$(NC)"
@@ -95,7 +95,7 @@ install: build
 uninstall:
 	@echo "$(RED)🗑️  Uninstalling $(BINARY_NAME)...$(NC)"
 	@rm -f $(INSTALL_PATH)/$(BINARY_NAME)
-	@for p in plugins/metarepo-plugin-*; do rm -f $(HOME)/.cargo/bin/$$(basename $$p); done
+	@for p in plugins/metarepo-plugin-*; do $(CARGO) uninstall --quiet --root $(HOME)/.cargo $$(basename $$p) 2>/dev/null || true; done
 	@echo "$(GREEN)Uninstalled successfully$(NC)"
 
 # Development build
