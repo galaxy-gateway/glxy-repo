@@ -302,7 +302,7 @@ pub fn gather(config: &RuntimeConfig, options: Options) -> Result<Snapshot> {
         }
     });
 
-    let mut repos: Vec<github::Repo> = projects
+    let repos: Vec<github::Repo> = projects
         .iter()
         .filter(|project| project.state != ProjectState::Missing)
         .filter_map(|project| {
@@ -322,16 +322,19 @@ pub fn gather(config: &RuntimeConfig, options: Options) -> Result<Snapshot> {
         .and_then(scan::github_slug);
     // The workspace's own repository has issues and pull requests too. It is
     // asked about under its folder's name, after `slugs` so that sessions and
-    // cost at the root stay the root's.
-    if let Some(own) = own_repo(&root, own_slug.as_deref(), &repos) {
-        repos.push(own);
-    }
+    // cost at the root stay the root's. It stays out of `repos`, which drift
+    // reads as the projects here.
+    let asked: Vec<github::Repo> = repos
+        .iter()
+        .cloned()
+        .chain(own_repo(&root, own_slug.as_deref(), &repos))
+        .collect();
 
     // GitHub, the session list and the transcripts do not depend on each other:
     // read together.
     let (prs, issues, sessions, cost, drift) = std::thread::scope(|scope| {
-        let prs = scope.spawn(|| options.github.then(|| github::read_prs(&repos)));
-        let issues = scope.spawn(|| options.github.then(|| github::read_issues(&repos)));
+        let prs = scope.spawn(|| options.github.then(|| github::read_prs(&asked)));
+        let issues = scope.spawn(|| options.github.then(|| github::read_issues(&asked)));
         let sessions = scope.spawn(|| {
             options
                 .sessions
@@ -392,7 +395,7 @@ pub fn gather(config: &RuntimeConfig, options: Options) -> Result<Snapshot> {
         }
         None => Vec::new(),
     };
-    if options.github && !repos.is_empty() && failed.len() == repos.len() {
+    if options.github && !asked.is_empty() && failed.len() == asked.len() {
         notes.push("GitHub gave no answer: is the gh CLI installed and logged in?".to_string());
     }
     let sessions = match sessions {
