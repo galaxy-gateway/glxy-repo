@@ -24,9 +24,9 @@ help:
 	@echo "$(WHITE)━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━$(NC)"
 	@echo ""
 	@echo "$(YELLOW)Production:$(NC)"
-	@echo "  $(GREEN)make install$(NC)     - Build and install production binary to ~/.local/bin"
+	@echo "  $(GREEN)make install$(NC)     - Build and install the binary to ~/.local/bin and the plugins to ~/.cargo/bin"
 	@echo "  $(GREEN)make build$(NC)       - Build production binary (optimized)"
-	@echo "  $(GREEN)make uninstall$(NC)   - Remove installed binary"
+	@echo "  $(GREEN)make uninstall$(NC)   - Remove the installed binary and plugins"
 	@echo ""
 	@echo "$(YELLOW)Development:$(NC)"
 	@echo "  $(GREEN)make dev$(NC)         - Build development binary (debug mode)"
@@ -82,6 +82,11 @@ install: build
 	@mkdir -p $(INSTALL_PATH)
 	@cp target/release/$(BINARY_NAME) $(INSTALL_PATH)/
 	@chmod +x $(INSTALL_PATH)/$(BINARY_NAME)
+	@# The loader only looks for external plugins in ~/.cargo/bin, and rejects a version that differs from the pin.
+	@for p in plugins/metarepo-plugin-*; do \
+		echo "$(CYAN)📦 Installing $$(basename $$p) to ~/.cargo/bin...$(NC)"; \
+		$(CARGO) install --quiet --locked --root $(HOME)/.cargo --path $$p || exit 1; \
+	done
 	@echo "$(GREEN)Installation complete!$(NC)"
 	@echo "$(CYAN)You can now run:$(NC) $(GREEN)$(BINARY_NAME) --help$(NC)"
 
@@ -90,6 +95,7 @@ install: build
 uninstall:
 	@echo "$(RED)🗑️  Uninstalling $(BINARY_NAME)...$(NC)"
 	@rm -f $(INSTALL_PATH)/$(BINARY_NAME)
+	@for p in plugins/metarepo-plugin-*; do $(CARGO) uninstall --quiet --root $(HOME)/.cargo $$(basename $$p) 2>/dev/null || true; done
 	@echo "$(GREEN)Uninstalled successfully$(NC)"
 
 # Development build
