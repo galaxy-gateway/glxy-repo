@@ -84,7 +84,7 @@ Output:
   ══════════════════════════════════════════════════════════
 
   📦 frontend
-     ✅ Created at /workspace/frontend/.worktrees/feature/new-feature
+     ✅ Created at /workspace/frontend/.worktrees/feature-new-feature
      🔄 Running worktree_init command...
      ✅ Hook completed successfully
 
@@ -475,9 +475,10 @@ workspace/
 ├── my-app/
 │   ├── .git/              # Bare repository
 │   ├── main/              # Default branch
-│   └── feature/           # New feature branch
-│       └── auth/
+│   └── feature-auth/      # New feature branch
 ```
+
+> **Note:** Slashes in branch names are replaced with `-` by default (`flat` layout). Set `"worktree": { "layout": "nested" }` in `.meta` to keep nested directories (`feature/auth/`). Removing the last worktree inside a nested directory cleans up the empty parent folders automatically.
 
 ### Pulling Updates
 
@@ -578,8 +579,7 @@ Result:
 my-app/
 ├── .git/              # Bare repository
 ├── main/              # Main branch
-└── feature/           # Feature worktree
-    └── new-ui/
+└── feature-new-ui/    # Feature worktree
 ```
 
 **Cannot convert back:**
