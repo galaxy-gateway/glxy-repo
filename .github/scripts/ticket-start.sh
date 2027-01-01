@@ -192,7 +192,8 @@ WORKTREE_PATH=$(git worktree list --porcelain | awk -v b="branch refs/heads/$BRA
 if [[ -z "$WORKTREE_PATH" ]]; then
     echo "Error: no worktree for $BRANCH in this repository after meta worktree add." >&2
     echo "meta creates worktrees inside .meta projects that are git repositories of" >&2
-    echo "their own, under <project>/.worktrees/<branch>. Run this script from inside" >&2
+    echo "their own, under <project>/.worktrees/<branch-slug> (with / replaced by -," >&2
+    echo "or nested if worktree.layout is \"nested\"). Run this script from inside" >&2
     echo "the project the ticket touches, or name it with: $0 $ISSUE -- --project NAME" >&2
     echo "and check 'meta worktree list --workspace'. Issue #$ISSUE was left untouched." >&2
     exit 1
