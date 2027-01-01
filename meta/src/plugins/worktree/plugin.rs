@@ -33,10 +33,12 @@ impl WorktreePlugin {
                  These commands add, list, remove, and tidy worktrees for one project,\n\
                  a chosen set, or every project in the workspace at the same time.\n\
                  \n\
-                 For bare-cloned projects worktrees live at <project>/<branch>/; for\n\
-                 ordinary clones they live at <project>/.worktrees/<branch>/. After a\n\
-                 worktree is created the project's configured worktree_init hook runs\n\
-                 unless it is skipped.\n\
+                 For bare-cloned projects worktrees live at <project>/<folder>/; for\n\
+                 ordinary clones they live at <project>/.worktrees/<folder>/. Slashes\n\
+                 in branch names become '-' by default (e.g. feature/login ->\n\
+                 feature-login); set worktree.layout = \"nested\" to keep nested folders.\n\
+                 After a worktree is created the project's configured worktree_init\n\
+                 hook runs unless it is skipped.\n\
                  \n\
                  Most subcommands (list, prune, repair, remove, clean) follow your\n\
                  current directory to decide which projects to act on: inside a project\n\

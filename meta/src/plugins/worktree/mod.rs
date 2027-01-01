@@ -167,6 +167,87 @@ pub(crate) fn short_branch_name(branch_ref: &str) -> &str {
     branch_ref.strip_prefix("refs/heads/").unwrap_or(branch_ref)
 }
 
+/// Directory layout for worktree folders created from branch names containing `/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorktreeLayout {
+    /// Replace `/` with `-` so every worktree sits at one level (default).
+    Flat,
+    /// Preserve `/` as nested subdirectories (legacy layout).
+    Nested,
+}
+
+/// Resolve the configured `worktree.layout` setting, defaulting to [`WorktreeLayout::Flat`].
+fn resolve_worktree_layout(config: &MetaConfig) -> Result<WorktreeLayout> {
+    match config.get_dotted("worktree.layout") {
+        None => Ok(WorktreeLayout::Flat),
+        Some(v) => match v.as_str() {
+            Some("flat") => Ok(WorktreeLayout::Flat),
+            Some("nested") => Ok(WorktreeLayout::Nested),
+            _ => anyhow::bail!(
+                "Invalid worktree.layout value {}; expected 'flat' or 'nested'",
+                v
+            ),
+        },
+    }
+}
+
+/// Compute the worktree folder name relative to `<project>/` (bare) or `<project>/.worktrees/`.
+///
+/// An explicit `--path` override is returned verbatim. Otherwise `/` is replaced with `-`
+/// under [`WorktreeLayout::Flat`] and preserved under [`WorktreeLayout::Nested`].
+fn worktree_dir_name(branch: &str, path_suffix: Option<&str>, layout: WorktreeLayout) -> String {
+    if let Some(suffix) = path_suffix {
+        return suffix.to_string();
+    }
+    match layout {
+        WorktreeLayout::Flat => branch.replace('/', "-"),
+        WorktreeLayout::Nested => branch.to_string(),
+    }
+}
+
+/// Return true if `wt` matches the target branch name or folder name passed to `remove`.
+///
+/// Checking `short_branch_name(&wt.branch)` finds worktrees in both flat and nested layouts.
+fn worktree_matches_target(wt: &WorktreeInfo, target: &str) -> bool {
+    if !wt.branch.is_empty() && short_branch_name(&wt.branch) == target {
+        return true;
+    }
+    wt.path
+        .file_name()
+        .map(|n| n.to_string_lossy() == target)
+        .unwrap_or(false)
+}
+
+/// Remove empty parent directories left behind after removing a worktree, stopping
+/// at `<project>/.worktrees` (when the worktree lived inside it) or `<project>`.
+/// Never removes a directory that still contains files or subdirectories.
+fn remove_empty_parent_dirs(wt_path: &Path, project_path: &Path) {
+    let Some(start) = wt_path.parent() else {
+        return;
+    };
+    let canon_project =
+        std::fs::canonicalize(project_path).unwrap_or_else(|_| project_path.to_path_buf());
+    let worktrees_dir = project_path.join(".worktrees");
+    let canon_worktrees = std::fs::canonicalize(&worktrees_dir).ok();
+    let mut current = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+
+    let stop_at = match canon_worktrees {
+        Some(ref wt_dir) if current.starts_with(wt_dir) => wt_dir.as_path(),
+        _ if current.starts_with(&canon_project) => canon_project.as_path(),
+        _ => return,
+    };
+
+    while current != stop_at && current.starts_with(stop_at) {
+        if std::fs::remove_dir(&current).is_err() {
+            break;
+        }
+        match current.parent() {
+            Some(parent) => current = parent.to_path_buf(),
+            None => break,
+        }
+    }
+}
+
 /// Validate that every key in `scope_projects` is a workspace project, returning
 /// them as the iteration set. Errors on an unknown project (e.g. a typo passed
 /// via `--project`); directory-derived scopes are always valid and pass through.
@@ -310,7 +391,9 @@ pub(crate) fn remove_worktree_quiet(
         cmd.arg("--force");
     }
     cmd.arg(wt_path);
-    run_git_quiet(cmd).map(|_| ())
+    run_git_quiet(cmd).map(|_| {
+        remove_empty_parent_dirs(wt_path, project_path);
+    })
 }
 
 /// Prune stale worktree references for one project via `git worktree prune`,
@@ -390,6 +473,8 @@ pub fn add_worktrees(
     config: &MetaConfig,
     non_interactive: Option<metarepo_core::NonInteractiveMode>,
 ) -> Result<()> {
+    let layout = resolve_worktree_layout(config)?;
+
     // Determine which projects to operate on
     let selected_projects = if projects.is_empty() {
         // If no projects specified, check for current project context
@@ -477,30 +562,25 @@ pub fn add_worktrees(
 
         // Determine worktree path based on whether this is a bare repo
         let is_bare = config.is_bare_repo(project_name);
-        let worktree_dir = path_suffix.unwrap_or(branch);
-        // Reject path-traversal in branch / path_suffix before joining.
-        if let Err(e) = metarepo_core::validate_path_segment("worktree name", worktree_dir) {
+        let raw_worktree_dir = path_suffix.unwrap_or(branch);
+        // Reject path-traversal in raw branch / path_suffix before transforming or joining.
+        if let Err(e) = metarepo_core::validate_path_segment("worktree name", raw_worktree_dir) {
             eprintln!("  {} {}", "✗".red(), e);
             failed.push(project_name.clone());
             continue;
         }
+        let worktree_dir = worktree_dir_name(branch, path_suffix, layout);
         let worktree_path = if is_bare {
-            // For bare repos: <project>/<branch>/
-            project_path.join(worktree_dir)
+            // For bare repos: <project>/<folder>/
+            project_path.join(&worktree_dir)
         } else {
-            // For normal repos: <project>/.worktrees/<branch>/
-            project_path.join(".worktrees").join(worktree_dir)
+            // For normal repos: <project>/.worktrees/<folder>/
+            project_path.join(".worktrees").join(&worktree_dir)
         };
         // Defense in depth: confirm the canonical path stays inside the project.
         if let Err(e) = metarepo_core::ensure_within_base(&project_path, &worktree_path) {
             eprintln!("  {} {}", "✗".red(), e);
             failed.push(project_name.clone());
-            continue;
-        }
-
-        // Check if worktree already exists
-        if worktree_path.exists() {
-            println!("  {} Already exists", "✗".yellow());
             continue;
         }
 
@@ -512,6 +592,44 @@ pub fn add_worktrees(
             // For normal repos, the git directory is at <project>/
             project_path.clone()
         };
+
+        // Detect folder collisions across existing worktrees (e.g. a/b vs a-b under flat layout).
+        let canon_target =
+            std::fs::canonicalize(&worktree_path).unwrap_or_else(|_| worktree_path.clone());
+        if let Ok(existing_wts) = list_worktrees(&git_dir) {
+            if let Some(conflict) = existing_wts.iter().find(|wt| {
+                let canon_wt = std::fs::canonicalize(&wt.path).unwrap_or_else(|_| wt.path.clone());
+                canon_wt == canon_target
+            }) {
+                let existing_branch = short_branch_name(&conflict.branch);
+                if conflict.is_detached
+                    || (!existing_branch.is_empty() && existing_branch != branch)
+                {
+                    let label = if conflict.is_detached {
+                        "a detached worktree".to_string()
+                    } else {
+                        format!("branch '{}'", existing_branch)
+                    };
+                    eprintln!(
+                        "  {} Worktree folder '{}' in {} is already used by {}; pass --path <name> to choose a different folder",
+                        "✗".red(),
+                        worktree_dir,
+                        project_name,
+                        label
+                    );
+                    failed.push(project_name.clone());
+                    continue;
+                }
+                println!("  {} Already exists", "✗".yellow());
+                continue;
+            }
+        }
+
+        // Check if worktree already exists
+        if worktree_path.exists() {
+            println!("  {} Already exists", "✗".yellow());
+            continue;
+        }
 
         // Smart branch detection and worktree creation
         let mut cmd = Command::new("git");
@@ -719,14 +837,11 @@ pub fn remove_worktrees(
     for project_name in config.projects.keys() {
         let project_path = base_path.join(project_name);
         if let Ok(worktrees) = list_worktrees(&project_path) {
-            for wt in worktrees {
-                if wt.path.file_name().map(|n| n.to_string_lossy().to_string())
-                    == Some(branch.to_string())
-                    || wt.branch.trim_start_matches("refs/heads/") == branch
-                {
-                    projects_with_worktree.push(project_name.clone());
-                    break;
-                }
+            if worktrees
+                .iter()
+                .any(|wt| worktree_matches_target(wt, branch))
+            {
+                projects_with_worktree.push(project_name.clone());
             }
         }
     }
@@ -818,11 +933,9 @@ pub fn remove_worktrees(
 
         // Try to find the worktree path
         if let Ok(worktrees) = list_worktrees(&project_path) {
-            let matching_wt = worktrees.iter().find(|wt| {
-                wt.path.file_name().map(|n| n.to_string_lossy().to_string())
-                    == Some(branch.to_string())
-                    || wt.branch.trim_start_matches("refs/heads/") == branch
-            });
+            let matching_wt = worktrees
+                .iter()
+                .find(|wt| worktree_matches_target(wt, branch));
 
             if let Some(wt) = matching_wt {
                 cmd.arg(&wt.path);
@@ -835,6 +948,7 @@ pub fn remove_worktrees(
                     .context(format!("Failed to remove worktree for {}", project_name))?;
 
                 if status.success() {
+                    remove_empty_parent_dirs(&wt.path, &project_path);
                     println!("  {} Complete", "✓".green());
                     success_count += 1;
                 } else {
@@ -1273,6 +1387,7 @@ pub fn clean_worktrees(
 
         match status {
             Ok(s) if s.success() => {
+                remove_empty_parent_dirs(&c.wt_path, &c.project_path);
                 removed += 1;
                 println!("  {} {} ({})", "✓".green(), short, c.project.bright_blue());
 
@@ -1700,5 +1815,397 @@ mod worktree_ops_tests {
         assert_eq!(pruned, 1);
         // A second prune has nothing left to do.
         assert_eq!(prune_project_quiet(&repo).unwrap(), 0);
+    }
+
+    fn make_config_with_project(name: &str, bare: bool, layout: Option<&str>) -> MetaConfig {
+        let mut config = MetaConfig::default();
+        config.projects.insert(
+            name.to_string(),
+            metarepo_core::ProjectEntry::Metadata(metarepo_core::ProjectMetadata {
+                url: "https://example.com/repo.git".to_string(),
+                aliases: vec![],
+                scripts: HashMap::new(),
+                env: HashMap::new(),
+                worktree_init: None,
+                bare: Some(bare),
+                enabled: None,
+                depth: None,
+                labels: vec![],
+            }),
+        );
+        if let Some(l) = layout {
+            config
+                .extra
+                .insert("worktree".to_string(), serde_json::json!({ "layout": l }));
+        }
+        config
+    }
+
+    #[test]
+    fn worktree_dir_name_handles_flat_nested_and_path_override() {
+        assert_eq!(
+            worktree_dir_name("feature/login", None, WorktreeLayout::Flat),
+            "feature-login"
+        );
+        assert_eq!(
+            worktree_dir_name("feature/login", None, WorktreeLayout::Nested),
+            "feature/login"
+        );
+        assert_eq!(
+            worktree_dir_name("feature/login", Some("custom/dir"), WorktreeLayout::Flat),
+            "custom/dir"
+        );
+    }
+
+    #[test]
+    fn resolve_worktree_layout_defaults_flat_and_rejects_invalid() {
+        let default_cfg = MetaConfig::default();
+        assert_eq!(
+            resolve_worktree_layout(&default_cfg).unwrap(),
+            WorktreeLayout::Flat
+        );
+
+        let nested_cfg = make_config_with_project("api", false, Some("nested"));
+        assert_eq!(
+            resolve_worktree_layout(&nested_cfg).unwrap(),
+            WorktreeLayout::Nested
+        );
+
+        let bad_cfg = make_config_with_project("api", false, Some("tree"));
+        let err = resolve_worktree_layout(&bad_cfg).unwrap_err();
+        assert!(
+            err.to_string().contains("expected 'flat' or 'nested'"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn add_worktrees_uses_flat_layout_by_default_and_nested_when_configured() {
+        let tmp = tempdir().unwrap();
+        let repo = init_repo(tmp.path(), "api");
+        let config = make_config_with_project("api", false, None);
+        config.save_to_file(tmp.path().join(".meta")).unwrap();
+
+        add_worktrees(
+            "feature/login",
+            &["api".to_string()],
+            tmp.path(),
+            None,
+            true,
+            Some("HEAD"),
+            true,
+            false,
+            Some("api"),
+            &config,
+            None,
+        )
+        .unwrap();
+
+        assert!(repo.join(".worktrees").join("feature-login").exists());
+        assert!(!repo.join(".worktrees").join("feature").exists());
+
+        let nested_config = make_config_with_project("api", false, Some("nested"));
+        add_worktrees(
+            "feature/signup",
+            &["api".to_string()],
+            tmp.path(),
+            None,
+            true,
+            Some("HEAD"),
+            true,
+            false,
+            Some("api"),
+            &nested_config,
+            None,
+        )
+        .unwrap();
+
+        assert!(repo
+            .join(".worktrees")
+            .join("feature")
+            .join("signup")
+            .exists());
+    }
+
+    #[test]
+    fn add_worktrees_records_flat_folder_collision_and_continues() {
+        let tmp = tempdir().unwrap();
+        let api = init_repo(tmp.path(), "api");
+        let web = init_repo(tmp.path(), "web");
+        let mut config = make_config_with_project("api", false, None);
+        config.projects.insert(
+            "web".to_string(),
+            metarepo_core::ProjectEntry::Metadata(metarepo_core::ProjectMetadata {
+                url: "https://example.com/web.git".to_string(),
+                aliases: vec![],
+                scripts: HashMap::new(),
+                env: HashMap::new(),
+                worktree_init: None,
+                bare: Some(false),
+                enabled: None,
+                depth: None,
+                labels: vec![],
+            }),
+        );
+        config.save_to_file(tmp.path().join(".meta")).unwrap();
+
+        // Create a/b in api first -> lives at api/.worktrees/a-b
+        add_worktrees(
+            "a/b",
+            &["api".to_string()],
+            tmp.path(),
+            None,
+            true,
+            Some("HEAD"),
+            true,
+            false,
+            Some("api"),
+            &config,
+            None,
+        )
+        .unwrap();
+
+        // Adding a-b across [api, web] records the collision on api and still creates web's worktree.
+        add_worktrees(
+            "a-b",
+            &["api".to_string(), "web".to_string()],
+            tmp.path(),
+            None,
+            true,
+            Some("HEAD"),
+            true,
+            false,
+            None,
+            &config,
+            None,
+        )
+        .unwrap();
+
+        let api_wts = list_worktrees(&api).unwrap();
+        let api_ab = api_wts
+            .iter()
+            .find(|wt| wt.path.ends_with(".worktrees/a-b"))
+            .expect("api/.worktrees/a-b should remain");
+        assert_eq!(short_branch_name(&api_ab.branch), "a/b");
+        assert!(
+            web.join(".worktrees").join("a-b").exists(),
+            "collision in api must not abort creation in web"
+        );
+    }
+
+    #[test]
+    fn remove_worktrees_finds_both_layouts_and_cleans_empty_parents() {
+        let tmp = tempdir().unwrap();
+        let repo = init_repo(tmp.path(), "api");
+        let config = make_config_with_project("api", false, None);
+        config.save_to_file(tmp.path().join(".meta")).unwrap();
+
+        // 1. Flat layout: feature/flat -> .worktrees/feature-flat
+        add_worktrees(
+            "feature/flat",
+            &["api".to_string()],
+            tmp.path(),
+            None,
+            true,
+            Some("HEAD"),
+            true,
+            false,
+            Some("api"),
+            &config,
+            None,
+        )
+        .unwrap();
+        let flat_dir = repo.join(".worktrees").join("feature-flat");
+        assert!(flat_dir.exists());
+
+        remove_worktrees(
+            "feature/flat",
+            &["api".to_string()],
+            tmp.path(),
+            false,
+            &["api".to_string()],
+            None,
+        )
+        .unwrap();
+        assert!(!flat_dir.exists());
+
+        // 2. Legacy nested layout: feature/login -> .worktrees/feature/login
+        let nested_dir = repo.join(".worktrees").join("feature").join("login");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature/login",
+                nested_dir.to_str().unwrap(),
+            ],
+        );
+        assert!(nested_dir.exists());
+
+        remove_worktrees(
+            "feature/login",
+            &["api".to_string()],
+            tmp.path(),
+            false,
+            &["api".to_string()],
+            None,
+        )
+        .unwrap();
+        assert!(!nested_dir.exists());
+        assert!(
+            !repo.join(".worktrees").join("feature").exists(),
+            "empty parent folder feature/ must be removed"
+        );
+        assert!(
+            repo.join(".worktrees").exists(),
+            ".worktrees/ boundary folder must be preserved"
+        );
+    }
+
+    #[test]
+    fn remove_empty_parent_dirs_preserves_nonempty_parent_and_boundary() {
+        let tmp = tempdir().unwrap();
+        let project = tmp.path().join("api");
+        let worktrees = project.join(".worktrees");
+        let nested = worktrees.join("feature").join("login");
+        std::fs::create_dir_all(&nested).unwrap();
+        // Put a stray file inside feature/ so it is non-empty.
+        std::fs::write(worktrees.join("feature").join("keep.txt"), "keep").unwrap();
+        // Simulate git having removed the leaf directory `login/`.
+        std::fs::remove_dir(&nested).unwrap();
+
+        remove_empty_parent_dirs(&nested, &project);
+        assert!(
+            worktrees.join("feature").exists(),
+            "non-empty parent directory must not be removed"
+        );
+        assert!(worktrees.join("feature").join("keep.txt").exists());
+    }
+
+    #[test]
+    fn bare_layout_uses_flat_dir_and_cleanup_stops_at_project() {
+        let tmp = tempdir().unwrap();
+        let src = init_repo(tmp.path(), "src");
+        let project = tmp.path().join("api");
+        let bare_git = project.join(".git");
+        std::fs::create_dir_all(&project).unwrap();
+        let status = Command::new("git")
+            .args([
+                "clone",
+                "--bare",
+                src.to_str().unwrap(),
+                bare_git.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let config = make_config_with_project("api", true, None);
+        config.save_to_file(tmp.path().join(".meta")).unwrap();
+
+        add_worktrees(
+            "feature/login",
+            &["api".to_string()],
+            tmp.path(),
+            None,
+            true,
+            Some("HEAD"),
+            true,
+            false,
+            Some("api"),
+            &config,
+            None,
+        )
+        .unwrap();
+
+        assert!(project.join("feature-login").exists());
+        assert!(!project.join("feature").exists());
+
+        // Legacy nested bare worktree: cleanup removes empty feature/ and stops at project root.
+        let nested = project.join("feature").join("old");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::remove_dir(&nested).unwrap();
+        remove_empty_parent_dirs(&nested, &project);
+        assert!(
+            !project.join("feature").exists(),
+            "empty parent feature/ must be removed"
+        );
+        assert!(
+            project.exists(),
+            "bare project boundary directory must be preserved"
+        );
+    }
+
+    #[test]
+    fn remove_worktree_quiet_cleans_empty_parent_dirs() {
+        let tmp = tempdir().unwrap();
+        let repo = init_repo(tmp.path(), "proj");
+        let nested = repo.join(".worktrees").join("feature").join("login");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature/login",
+                nested.to_str().unwrap(),
+            ],
+        );
+
+        remove_worktree_quiet(&repo, &nested, false).unwrap();
+        assert!(!nested.exists());
+        assert!(
+            !repo.join(".worktrees").join("feature").exists(),
+            "empty parent feature/ must be removed"
+        );
+        assert!(
+            repo.join(".worktrees").exists(),
+            ".worktrees/ boundary must be preserved"
+        );
+    }
+
+    #[test]
+    fn clean_worktrees_cleans_empty_parent_dirs() {
+        let tmp = tempdir().unwrap();
+        let repo = init_repo(tmp.path(), "proj");
+        let config = make_config_with_project("proj", false, None);
+        config.save_to_file(tmp.path().join(".meta")).unwrap();
+        let nested = repo.join(".worktrees").join("feature").join("login");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature/login",
+                nested.to_str().unwrap(),
+            ],
+        );
+
+        clean_worktrees(
+            tmp.path(),
+            &["proj".to_string()],
+            CleanOptions {
+                dry_run: false,
+                assume_yes: true,
+                keep_branches: false,
+            },
+            metarepo_core::NonInteractiveMode::Defaults,
+        )
+        .unwrap();
+
+        assert!(!nested.exists());
+        assert!(
+            !repo.join(".worktrees").join("feature").exists(),
+            "empty parent feature/ must be removed"
+        );
+        assert!(
+            repo.join(".worktrees").exists(),
+            ".worktrees/ boundary must be preserved"
+        );
     }
 }
